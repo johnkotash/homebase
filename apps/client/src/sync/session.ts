@@ -38,7 +38,9 @@ async function ensureLocalNetwork(url: string) {
 /** One entity store for the life of the app; SyncClient instances come and go with pairing. */
 export const syncStore = createSyncStore();
 
-export interface Toast { id: number; title: string; body?: string; tone?: "error" | "ok"; link?: string | null }
+/** A button on a toast, e.g. Undo. Pressing it runs `run` and closes the toast. */
+export interface ToastAction { label: string; run: () => void }
+export interface Toast { id: number; title: string; body?: string; tone?: "error" | "ok"; link?: string | null; action?: ToastAction }
 interface SessionState {
   ready: boolean;
   session: Session | null;
@@ -60,13 +62,14 @@ export function onNotify(fn: (n: Notification) => void) {
 
 const MAX_TOASTS = 4;
 
-export function showToast(title: string, body?: string, tone?: "error" | "ok", link?: string | null) {
+export function showToast(title: string, body?: string, tone?: "error" | "ok", link?: string | null, action?: ToastAction) {
   const id = ++toastSeq;
-  // The same message twice in a row replaces itself instead of stacking.
-  const rest = useSession.getState().toasts.filter((t) => !(t.title === title && t.body === body && t.link === link));
-  useSession.setState({ toasts: [...rest, { id, title, body, tone, link }].slice(-MAX_TOASTS) });
-  // Errors stay a little longer; every toast can also be closed by hand.
-  setTimeout(() => dismissToast(id), tone === "error" ? 9000 : 6000);
+  // The same message twice in a row replaces itself instead of stacking (a toast with a button never does: each undoes something else).
+  const rest = useSession.getState().toasts.filter((t) => action || t.action || !(t.title === title && t.body === body && t.link === link));
+  useSession.setState({ toasts: [...rest, { id, title, body, tone, link, action }].slice(-MAX_TOASTS) });
+  // Errors and toasts with a button stay a little longer; every toast can also be closed by hand.
+  setTimeout(() => dismissToast(id), tone === "error" || action ? 10000 : 6000);
+  return id;
 }
 
 export function dismissToast(id: number) {

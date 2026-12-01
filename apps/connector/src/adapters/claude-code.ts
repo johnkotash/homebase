@@ -5,7 +5,7 @@ import { basename, delimiter, join, resolve } from "node:path";
 import { CLAUDE_AUTH_LABEL, claudeModels, claudeWorkspaces, type ClaudeAgentConfig, type ClaudeAuthMode } from "../config";
 import {
   AGENT_MARKUP_NOTE, EFFORT_LABEL, Effort as EffortSchema, ModelName, attachmentsSummary, modelLabel, sameModel, sniffImage,
-  type AgentAuthProof, type Effort, type MessageAttachment, type UsageSnapshot,
+  type AgentAuthProof, type Effort, type InputDelivery, type MessageAttachment, type UsageSnapshot,
 } from "@homebase/protocol";
 import type { PermissionMode, PermissionProfile, Verdict } from "../policy";
 import { ApprovalServer, PERMISSION_PROMPT_TOOL, PLAN_TOOL, handlePermission, isInside, type PermissionEnv } from "./claude-approvals";
@@ -326,6 +326,13 @@ export function killTree(child: ChildProcess) {
   }, 3000).unref();
 }
 
+/**
+ * Stops the turn in progress (stream-json control request; the same thing Esc does in the CLI). The process stays up and
+ * the session keeps everything so far: the turn ends with an `error_during_execution` result and the next user line
+ * continues it.
+ */
+export const interruptLine = (requestId: string) => JSON.stringify({ type: "control_request", request_id: requestId, request: { subtype: "interrupt" } }) + "\n";
+
 export const userLine = (text: string) => JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } }) + "\n";
 
 /** One owner turn waiting for the agent: the words and any pictures attached to them. */
@@ -443,6 +450,8 @@ export function createClaudeCodeAdapter(opts: ClaudeAdapterOptions): AgentAdapte
       let costUsd = 0;
       let numTurns = 0;
       let lastOk: TurnResult | null = null;
+      /** Set while a process is taking turns: asks it to cut the current turn short for a message the owner just sent. */
+      let steer: ((delivery: InputDelivery) => void) | null = null;
 
       const stop = () => {
         cancelled = true;
@@ -511,6 +520,32 @@ export function createClaudeCodeAdapter(opts: ClaudeAdapterOptions): AgentAdapte
           let stderrTail = "";
           let processCost = 0;
           let exitTimer: ReturnType<typeof setTimeout> | null = null;
+          // Steering: an owner message that arrives mid-turn interrupts the turn, at once ("now") or between steps ("next":
+          // when a tool call of the agent's own finishes and none is left running; a sub-agent's calls run inside its
+          // Agent call). A "next" message never cuts off a reply being written: if no step finishes first, the turn ends
+          // on its own and the message goes in after it.
+          let turnOpen = false;
+          const inFlight = new Map<string, string>(); // top-level tool call id -> title
+          let want: InputDelivery | null = null;
+          let interruptSent = false;
+          let interrupts = 0;
+          const maybeInterrupt = (betweenSteps: boolean) => {
+            if (!want || interruptSent || !turnOpen || !stdinOpen || !proc.stdin?.writable) return;
+            if (want === "next" && (!betweenSteps || inFlight.size)) return;
+            interruptSent = true;
+            proc.stdin.write(interruptLine(`hb-interrupt-${++interrupts}`));
+          };
+          steer = (delivery) => {
+            if (!turnOpen || !stdinOpen) return; // between turns: it is written next anyway
+            const was = want;
+            want = delivery === "now" || want === "now" ? "now" : "next";
+            if (was !== want) {
+              const step = [...inFlight.values()].at(-1);
+              say(want === "now" ? "Stopping the agent's turn for your new message"
+                : step ? `Your new message goes in when the current step finishes: ${step}` : "Your new message goes in after the agent's next step", { steer: want });
+            }
+            maybeInterrupt(false);
+          };
 
           const proc = spawnFn(file, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, shell: false, detached: process.platform !== "win32" });
           child = proc;
@@ -538,7 +573,10 @@ export function createClaudeCodeAdapter(opts: ClaudeAdapterOptions): AgentAdapte
               }
               line = userLineWithImages(text, images);
             }
-            if (stdinOpen && proc.stdin?.writable) proc.stdin.write(line);
+            if (stdinOpen && proc.stdin?.writable) {
+              turnOpen = true;
+              proc.stdin.write(line);
+            }
           };
           const closeStdin = () => {
             if (!stdinOpen) return;
@@ -556,6 +594,12 @@ export function createClaudeCodeAdapter(opts: ClaudeAdapterOptions): AgentAdapte
 
           const onAction = (a: MappedAction) => {
             if (a.type === "event") {
+              const top = typeof a.data.toolUseId === "string" && !a.data.parentToolUseId ? a.data.toolUseId : null;
+              if (top && a.kind === "tool_call") inFlight.set(top, typeof a.data.title === "string" ? a.data.title : String(a.data.tool ?? "a tool call"));
+              if (top && a.kind === "tool_result") {
+                inFlight.delete(top);
+                queueMicrotask(() => maybeInterrupt(true)); // after the result is on the timeline
+              }
               const data = a.kind === "tool_result" && opts.redactToolOutput && typeof a.data.output === "string"
                 ? { ...a.data, output: opts.redactToolOutput(typeof a.data.tool === "string" ? a.data.tool : null, a.data.output) } : a.data;
               return ctx.emit(a.kind, data, a.persist === false ? { persist: false } : undefined);
@@ -590,6 +634,18 @@ export function createClaudeCodeAdapter(opts: ClaudeAdapterOptions): AgentAdapte
               processCost = a.costUsd;
             }
             if (a.numTurns != null) numTurns += a.numTurns;
+            turnOpen = false;
+            inFlight.clear();
+            const steered = interruptSent;
+            want = null;
+            interruptSent = false;
+            if (steered && !a.ok && queue.length && !cancelled) {
+              // The turn we interrupted: not a failure. The owner's message is next in the queue.
+              say("Turn interrupted · continuing with your new message", { steer: "done" });
+              ctx.status("running");
+              void write(queue.shift()!);
+              return;
+            }
             if (!a.ok) {
               failure = a.error ?? "Claude reported an error.";
               if (/log ?in|authenticat|unauthori[sz]ed|oauth/i.test(failure)) failure = `${failure} — ${NOTE_LOGGED_OUT}`;
@@ -613,6 +669,7 @@ export function createClaudeCodeAdapter(opts: ClaudeAdapterOptions): AgentAdapte
           });
           proc.stdin?.on("error", () => {});
           proc.once("error", (err) => {
+            steer = null;
             binding.release();
             extra?.release();
             if (exitTimer) clearTimeout(exitTimer);
@@ -621,6 +678,7 @@ export function createClaudeCodeAdapter(opts: ClaudeAdapterOptions): AgentAdapte
           });
           proc.once("close", (code) => {
             for (const l of lines.flush()) for (const a of mapper.line(l)) onAction(a);
+            steer = null;
             binding.release();
             extra?.release();
             if (planned) removePlanFiles(cwd);
@@ -696,11 +754,13 @@ export function createClaudeCodeAdapter(opts: ClaudeAdapterOptions): AgentAdapte
       })();
 
       return {
-        // Delivered after the current turn's result; a process that already closed its input is followed by a resumed one.
-        input: (text, attachments) => {
+        // Delivered after the current turn's result, or sooner when it may interrupt (see `steer`); a process that already
+        // closed its input is followed by a resumed one.
+        input: (text, attachments, delivery) => {
           const turn: Turn = { text, ...(attachments?.length ? { attachments } : {}) };
           prefetch(turn);
           queue.push(turn);
+          if (delivery) steer?.(delivery);
         },
         cancel: stop,
         // Manual and Auto differ only in what the approval tool decides, so the switch takes effect on the next

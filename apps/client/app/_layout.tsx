@@ -13,6 +13,8 @@ import { followHubAddress, initSession, onNotify, reconnectNow, syncStore, useSe
 import { DesktopConnectionSetup } from "../src/components/DesktopConnection";
 import { initDesktopConnection, useDesktopConnection } from "../src/desktop/connection";
 import { color } from "../src/theme";
+import { ShortcutHelp } from "../src/components/ShortcutHelp";
+import { useGlobalShortcuts } from "../src/useShortcuts";
 
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts({ SpaceGrotesk_500Medium, SpaceGrotesk_600SemiBold, SpaceGrotesk_700Bold });
@@ -27,6 +29,8 @@ export default function RootLayout() {
   const needsConnection = useDesktopConnection((s) => !!s.snap && !s.snap.configured);
   // The full-screen browser is a browser of its own: no rail, no connection banner (it shows the connection itself).
   const immersive = onPair || first === "drive" || first === "browser";
+  // Ctrl+N, Ctrl+F, Ctrl+K and the rest (src/shortcuts.ts). Desktop app and browser only.
+  useGlobalShortcuts();
 
   useEffect(() => {
     void initSession();
@@ -89,6 +93,7 @@ export default function RootLayout() {
         </View>
       </View>
       {session ? <Attention /> : null}
+      {session ? <ShortcutHelp /> : null}
       <ToastHost />
       <StatusBar style="light" />
     </SafeAreaProvider>

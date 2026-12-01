@@ -89,6 +89,30 @@ export function decideApproval(tx: Tx, args: MutationArgs<"approval.decide">, de
   }
 }
 
+/** What the agent is told about an approval the owner answered with a new message instead of deciding. */
+export const SET_ASIDE_MESSAGE = "The owner sent you a new message instead of deciding; read it before doing anything else, and ask again only if it still applies.";
+
+/**
+ * The owner wrote to an agent that is waiting on an approval: as with typing at a permission prompt in Claude Code,
+ * the waiting step is declined (it never ran) and the message goes in next. Each one is closed as "cancelled" here
+ * and declined on the connector, so the agent stops waiting. Declining is always safe, so any device may do it.
+ */
+export function setAsidePendingApprovals(tx: Tx, run: { id: string; agentId: string }, deviceId: string | null): number {
+  const agent = tx.get("agents", run.agentId);
+  const pending = tx.query("approvals", "WHERE run_id = ? AND status = 'pending'", run.id);
+  for (const a of pending) {
+    tx.upsert("approvals", { ...a, status: "cancelled", decisionMessage: "Set aside: the owner sent a new message", decidedBy: deviceId, decidedAt: tx.now });
+    tx.audit("approval.set_aside", "approval", a.id, { runId: run.id, title: a.title, tool: a.tool, risk: a.risk });
+    if (agent?.connectorId) {
+      tx.command(agent.connectorId, {
+        name: "approval.decision", approvalId: a.id, runId: run.id, decision: "deny", message: SET_ASIDE_MESSAGE,
+        remember: false, answers: null, decidedBy: deviceId ?? "owner", decidedAt: tx.now, mode: null,
+      });
+    }
+  }
+  return pending.length;
+}
+
 export function closeApprovalsForRun(tx: Tx, runId: string, status: "expired" | "cancelled") {
   for (const a of tx.query("approvals", "WHERE run_id = ? AND status = 'pending'", runId)) {
     tx.upsert("approvals", { ...a, status, decidedAt: tx.now });

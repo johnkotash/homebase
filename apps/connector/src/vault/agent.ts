@@ -216,7 +216,7 @@ export class NotesAgent {
         this.runs.set(ctx.run.id, state);
         const handle = inner.start({ ...ctx, run: { ...ctx.run, prompt: this.intake(ctx.run.prompt, state) } });
         void handle.done.finally(() => void this.finishRun(state));
-        return { ...handle, input: (text, attachments) => handle.input(this.intake(text, state), attachments) };
+        return { ...handle, input: (text, attachments, delivery) => handle.input(this.intake(text, state), attachments, delivery) };
       },
     };
   }
@@ -440,7 +440,10 @@ export class NotesAgent {
     };
   }
 
-  /** A read request from a paired device, relayed by the hub. Bodies go back to that device only. */
+  /**
+   * A request from a paired device, relayed by the hub. Bodies go back to that device only. `save` and `sync` are the
+   * owner's own edits and come only from a device that may approve (the hub checks); the agent has no way to them.
+   */
   async handleRequest(op: VaultOp, args: Record<string, unknown>): Promise<unknown> {
     await this.ensure();
     const s = this.service;
@@ -465,6 +468,20 @@ export class NotesAgent {
         return { backlinks: s.backlinks(str("path") ?? "") };
       case "status":
         return { vault: this.vaultStatus(), note: this.note };
+      case "save": {
+        const path = str("path");
+        const base = str("baseHash");
+        if (!path || typeof args.text !== "string" || !base) throw new VaultError("input", "A path, the text and the hash it was opened at are required.");
+        const r = await s.saveOwner({ path, text: args.text, baseHash: base });
+        this.publish();
+        return r;
+      }
+      case "sync": {
+        if (!this.git) throw new VaultError("input", "This vault is not a git repository, so there is nothing to sync.");
+        const r = await this.git.syncNow();
+        this.publish();
+        return { committed: r.committed, pushed: r.pushed, vault: this.vaultStatus(), note: this.note };
+      }
     }
   }
 

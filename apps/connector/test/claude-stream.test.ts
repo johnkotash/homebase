@@ -91,9 +91,28 @@ describe("stream-json → run events", () => {
     expect(r.data.output).toContain("more characters stay on the connector host");
   });
 
-  it("keeps subagent text out of the thread and warns once about usage limits", () => {
+  it("tags everything a sub-agent does with the Agent call that started it", () => {
     const m = new ClaudeStreamMapper();
-    expect(m.message({ type: "assistant", parent_tool_use_id: "toolu_p", message: { content: [{ type: "text", text: "inner" }] } })).toEqual([]);
+    const [start] = m.message({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "toolu_p", name: "Agent", input: { description: "Find usages", prompt: "Find callers", subagent_type: "Explore" } }] } }) as any[];
+    expect(start).toMatchObject({ kind: "tool_call", data: { toolUseId: "toolu_p", tool: "Agent", title: "Sub-agent: Find usages" } });
+    expect(start.data.parentToolUseId).toBeUndefined();
+    const inner = m.message({
+      type: "assistant", parent_tool_use_id: "toolu_p",
+      message: { content: [{ type: "text", text: "inner" }, { type: "tool_use", id: "toolu_c", name: "Grep", input: { pattern: "send(" } }] },
+    }) as any[];
+    expect(inner).toEqual([
+      { type: "event", kind: "text", data: { text: "inner", parentToolUseId: "toolu_p" } },
+      { type: "event", kind: "tool_call", data: { toolUseId: "toolu_c", tool: "Grep", title: "Search for send(", input: { pattern: "send(" }, parentToolUseId: "toolu_p" } },
+    ]);
+    const [res] = m.message({ type: "user", parent_tool_use_id: "toolu_p", message: { content: [{ type: "tool_result", tool_use_id: "toolu_c", content: "3 files" }] } }) as any[];
+    expect(res.data).toMatchObject({ toolUseId: "toolu_c", tool: "Grep", parentToolUseId: "toolu_p" });
+    // The sub-agent's report is the Agent call's own result: not tagged, it belongs to the run.
+    const [report] = m.message({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "toolu_p", content: [{ type: "text", text: "Three callers." }] }] } }) as any[];
+    expect(report.data).toEqual({ toolUseId: "toolu_p", tool: "Agent", output: "Three callers.", isError: false });
+  });
+
+  it("keeps sub-agent typing out of the thread and warns once about usage limits", () => {
+    const m = new ClaudeStreamMapper();
     expect(m.message({ type: "stream_event", parent_tool_use_id: "toolu_p", event: { type: "content_block_delta", delta: { type: "text_delta", text: "x" } } })).toEqual([]);
     const warn = { type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt: 1795091400 } };
     const [w] = m.message(warn) as any[];

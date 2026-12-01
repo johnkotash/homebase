@@ -106,7 +106,8 @@ export function ConfirmDialog({ visible, title, body, detail, confirmLabel, onCo
           {detail ? <View style={st.dialogDetail}><T v="mono">{detail}</T></View> : null}
           <View style={{ flexDirection: "row", gap: space.md, alignSelf: "stretch", marginTop: space.sm }}>
             <Btn label="Cancel" onPress={onCancel} grow />
-            <Btn label={confirmLabel} kind="danger" icon="check" onPress={onConfirm} disabled={!armed} grow testID="confirm-high-risk" />
+            {/* Red only for a risky or destructive step (the default tone); a plain confirm (clear the inbox view) is the primary button. */}
+            <Btn label={confirmLabel} kind={tone === color.danger ? "danger" : "primary"} icon="check" onPress={onConfirm} disabled={!armed} grow testID="confirm-high-risk" />
           </View>
         </View>
       </View>

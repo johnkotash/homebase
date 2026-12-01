@@ -13,6 +13,7 @@ import { Icon, IconBtn, T } from "./ui";
  *
  * Which notifications become toasts at all is decided in `notifications/rules.ts`: never for the
  * session on screen, and not while the app is out of view (that is a system notification instead).
+ * A toast may carry one button (Undo after an inbox bulk action), which runs and closes it.
  */
 function ToastCard({ toast }: { toast: Toast }) {
   const tone = toast.tone === "error" ? color.danger : color.accent;
@@ -31,6 +32,15 @@ function ToastCard({ toast }: { toast: Toast }) {
         </View>
         {toast.link ? <Icon name="chevron-right" size={16} tone={color.textMuted} /> : null}
       </Pressable>
+      {toast.action ? (
+        <>
+          <View style={st.divider} />
+          <Pressable onPress={() => { dismissToast(toast.id); toast.action!.run(); }} accessibilityRole="button" accessibilityLabel={toast.action.label} testID="toast-action"
+            style={({ hovered, pressed }: any) => [st.action, hovered && { backgroundColor: color.surface2 }, pressed && { opacity: 0.8 }]}>
+            <T v="heading" style={{ fontSize: 14 }}>{toast.action.label}</T>
+          </Pressable>
+        </>
+      ) : null}
       <View style={st.divider} />
       <IconBtn icon="x" label="Dismiss notification" size={16} onPress={() => dismissToast(toast.id)} style={st.close} />
     </View>
@@ -63,5 +73,6 @@ const st = StyleSheet.create({
   body: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.md, paddingVertical: space.md, paddingRight: space.sm },
   bar: { width: 3, alignSelf: "stretch", borderRadius: 2, marginLeft: space.sm },
   divider: { width: 1, backgroundColor: color.border },
+  action: { paddingHorizontal: space.md, alignItems: "center", justifyContent: "center" },
   close: { width: 40, height: "auto", alignSelf: "stretch", borderRadius: 0 },
 });

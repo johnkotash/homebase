@@ -8,6 +8,7 @@ import { ToneText } from "./Sheet";
 import { Icon, T, type IconName } from "./ui";
 import { BrowserStepShot } from "./BrowserShot";
 import { browserToolWords } from "../browser";
+import { SUBAGENT_TOOLS } from "../subagents";
 
 interface Step {
   key: string;
@@ -18,6 +19,7 @@ interface Step {
   reason?: string;
   mode?: string;
   tool?: string;
+  toolUseId?: string;
   title?: string;
   input?: unknown;
   output?: string;
@@ -29,16 +31,20 @@ interface Step {
   shotId?: string;
 }
 
-/** Tool calls and their results are folded into one step, matched by toolUseId. */
-function toSteps(events: RunEvent[]): Step[] {
+/**
+ * Tool calls and their results are folded into one step, matched by toolUseId. Only the events of one level
+ * show: the run's own (`parent` unset), or one sub-agent's. A sub-agent's steps open under its Agent step.
+ */
+function toSteps(events: RunEvent[], parent?: string): Step[] {
   const steps: Step[] = [];
   const byTool = new Map<string, Step>();
   for (const e of events) {
     const d = e.data as any;
+    if ((typeof d?.parentToolUseId === "string" && d.parentToolUseId ? d.parentToolUseId : undefined) !== parent) continue;
     if (e.kind === "tool_call") {
       // An image tool belongs to a provider; the step says whose work it is.
       const maker = toolLabel(d.tool).maker;
-      const s: Step = { key: `e${e.idx}`, at: e.at, kind: "tool", tool: d.tool, title: d.title, input: d.input, pending: true, label: maker ? MAKER_LABEL[maker] : undefined };
+      const s: Step = { key: `e${e.idx}`, at: e.at, kind: "tool", tool: d.tool, toolUseId: typeof d.toolUseId === "string" ? d.toolUseId : undefined, title: d.title, input: d.input, pending: true, label: maker ? MAKER_LABEL[maker] : undefined };
       if (d.toolUseId) byTool.set(d.toolUseId, s);
       steps.push(s);
     } else if (e.kind === "tool_result") {
@@ -76,8 +82,11 @@ const META: Record<Step["kind"], { icon: IconName; tone: string; label: string }
   mode: { icon: "sliders", tone: color.textDim, label: "Mode" },
 };
 
-function ToolStep({ s }: { s: Step }) {
+function ToolStep({ s, events }: { s: Step; events: RunEvent[] }) {
   const [open, setOpen] = useState(false);
+  // A sub-agent: its own steps, nested, instead of the raw input.
+  const subId = SUBAGENT_TOOLS.has(s.tool ?? "") ? s.toolUseId : undefined;
+  const subSteps = useMemo(() => (subId ? events.filter((e) => (e.data as any)?.parentToolUseId === subId && e.kind === "tool_call").length : 0), [events, subId]);
   const tone = s.isError ? color.danger : color.p2;
   return (
     <View style={[st.tool, { borderColor: tint(tone, 0.3) }]}>
@@ -85,10 +94,28 @@ function ToolStep({ s }: { s: Step }) {
         <View style={[st.toolName, { backgroundColor: tint(tone, 0.14) }]}><T v="mono" tone={tone} style={{ fontSize: 12 }}>{browserToolWords(s.tool, s.input)?.label ?? toolLabel(s.tool).label}</T></View>
         {/* An image step is titled with the image's name or brief, not the tool's id. */}
         <T v="small" style={{ flex: 1 }} numberOfLines={1} tone={color.text}>{browserToolWords(s.tool, s.input)?.title ?? imageStepTitle(s.tool, s.input) ?? s.title ?? (typeof (s.input as any)?.command === "string" ? (s.input as any).command : "")}</T>
+        {subId ? <T v="small" muted style={{ fontSize: 12 }}>{subSteps} step{subSteps === 1 ? "" : "s"}</T> : null}
         {s.pending ? <T v="small" tone={color.p1}>running</T> : <Icon name={s.isError ? "x" : "check"} size={14} tone={s.isError ? color.danger : color.ok} />}
         <Icon name={open ? "chevron-up" : "chevron-down"} size={16} />
       </Pressable>
-      {open ? (
+      {open && subId ? (
+        <View style={st.toolBody}>
+          {typeof (s.input as any)?.prompt === "string" ? (
+            <>
+              <T v="micro">Asked to</T>
+              <View style={st.code}><T v="small" selectable tone={color.textDim}>{(s.input as any).prompt}</T></View>
+            </>
+          ) : null}
+          <T v="micro" style={{ marginTop: space.sm }}>Steps</T>
+          <RunTimeline events={events} parent={subId} />
+          {s.output != null ? (
+            <>
+              <T v="micro">Report</T>
+              <View style={st.code}><T v="small" selectable tone={s.isError ? color.danger : color.textDim}>{s.output || "(empty)"}</T></View>
+            </>
+          ) : null}
+        </View>
+      ) : open ? (
         <View style={st.toolBody}>
           <T v="micro">Input</T>
           <View style={st.code}><T v="mono" selectable>{typeof s.input === "string" ? s.input : JSON.stringify(s.input ?? {}, null, 2)}</T></View>
@@ -104,8 +131,8 @@ function ToolStep({ s }: { s: Step }) {
   );
 }
 
-export function RunTimeline({ events, streaming }: { events: RunEvent[]; streaming?: string }) {
-  const steps = useMemo(() => toSteps(events), [events]);
+export function RunTimeline({ events, streaming, parent }: { events: RunEvent[]; streaming?: string; /** A sub-agent's id: show its steps only. */ parent?: string }) {
+  const steps = useMemo(() => toSteps(events, parent), [events, parent]);
   return (
     <View>
       {steps.map((s, i) => {
@@ -122,7 +149,7 @@ export function RunTimeline({ events, streaming }: { events: RunEvent[]; streami
                 <T v="micro" tone={m.tone === color.text ? color.textDim : m.tone}>{s.kind === "auto" && s.mode ? `${m.label} · ${s.mode} mode` : s.label ?? m.label}</T>
                 <T v="small" muted style={{ fontSize: 11 }}>{clock(s.at)}</T>
               </View>
-              {s.kind === "tool" ? <ToolStep s={s} /> : <T selectable tone={s.kind === "error" || s.kind === "blocked" ? color.danger : s.kind === "text" || s.kind === "auto" ? color.text : color.textDim}>{s.kind === "text" ? <ToneText text={s.text ?? ""} /> : s.text}</T>}
+              {s.kind === "tool" ? <ToolStep s={s} events={events} /> : <T selectable tone={s.kind === "error" || s.kind === "blocked" ? color.danger : s.kind === "text" || s.kind === "auto" ? color.text : color.textDim}>{s.kind === "text" ? <ToneText text={s.text ?? ""} /> : s.text}</T>}
               {(s.kind === "auto" || s.kind === "blocked") && s.reason ? <T v="small" muted>{s.reason}</T> : null}
               {s.shotId ? <BrowserStepShot id={s.shotId} label={s.text ?? "The page"} /> : null}
             </View>

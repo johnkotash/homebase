@@ -38,6 +38,7 @@ export function toolTitle(tool: string, input: unknown): string {
     case "WebSearch": return `Web search: ${clip(o.query)}`;
     case "TodoWrite": return "Update task list";
     case "ExitPlanMode": return "Propose a plan";
+    case "Agent": case "Task": return `Sub-agent: ${clip(o.description) || clip(o.prompt) || "a side task"}`;
     case "mcp__gmail__gmail_search": return `Search Gmail: ${clip(o.query, 50)}`.trim();
     case "mcp__gmail__gmail_read_thread": return "Read a Gmail thread";
     case "mcp__gmail__gmail_list_drafts": return "List Gmail drafts";
@@ -110,16 +111,19 @@ export class ClaudeStreamMapper {
 
       case "assistant": {
         const out: MappedAction[] = [];
-        const sub = !!m.parent_tool_use_id;
+        // A sub-agent's messages carry the id of the Agent tool call that started it. Everything it does is
+        // tagged with that id, so the app shows it under the sub-agent and not in the chat (the hub keeps
+        // tagged text out of the thread).
+        const parent = typeof m.parent_tool_use_id === "string" && m.parent_tool_use_id ? m.parent_tool_use_id : null;
+        const tag = parent ? { parentToolUseId: parent } : {};
         for (const b of Array.isArray(m.message?.content) ? m.message.content : []) {
           if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
-            // Subagent chatter stays out of the chat thread; its tool calls still show on the timeline.
-            if (!sub) out.push({ type: "event", kind: "text", data: { text: b.text } });
+            out.push({ type: "event", kind: "text", data: { text: parent ? truncate(b.text, MAX_TOOL_OUTPUT) : b.text, ...tag } });
           } else if (b?.type === "tool_use" && typeof b.id === "string") {
             if (this.seenToolUse.has(b.id)) continue;
             this.seenToolUse.add(b.id);
             this.toolNames.set(b.id, String(b.name));
-            out.push({ type: "event", kind: "tool_call", data: { toolUseId: b.id, tool: String(b.name), title: toolTitle(String(b.name), b.input), input: b.input ?? {} } });
+            out.push({ type: "event", kind: "tool_call", data: { toolUseId: b.id, tool: String(b.name), title: toolTitle(String(b.name), b.input), input: b.input ?? {}, ...tag } });
           }
         }
         return out;
@@ -128,11 +132,15 @@ export class ClaudeStreamMapper {
       case "user": {
         const out: MappedAction[] = [];
         const content = m.message?.content;
+        const parent = typeof m.parent_tool_use_id === "string" && m.parent_tool_use_id ? m.parent_tool_use_id : null;
         for (const b of Array.isArray(content) ? content : []) {
           if (b?.type !== "tool_result" || typeof b.tool_use_id !== "string") continue;
           out.push({
             type: "event", kind: "tool_result",
-            data: { toolUseId: b.tool_use_id, tool: this.toolNames.get(b.tool_use_id) ?? null, output: truncate(toolResultText(b.content), MAX_TOOL_OUTPUT), isError: b.is_error === true },
+            data: {
+              toolUseId: b.tool_use_id, tool: this.toolNames.get(b.tool_use_id) ?? null, output: truncate(toolResultText(b.content), MAX_TOOL_OUTPUT), isError: b.is_error === true,
+              ...(parent ? { parentToolUseId: parent } : {}),
+            },
           });
         }
         return out;

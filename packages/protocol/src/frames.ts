@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EntityNameSchema, PermissionMode, Risk, RunMode, RunStatus } from "./enums";
+import { EntityNameSchema, InputDelivery, PermissionMode, Risk, RunMode, RunStatus } from "./enums";
 import { AgentAuthProof, AgentGmailStatus, AgentVaultStatus, Notification, Question, RunEvent, VaultFile } from "./entities";
 import { Effort, ModelName } from "./models";
 import { AgentImagesStatus } from "./images";
@@ -21,7 +21,15 @@ export const SubFrame = z.object({ t: z.literal("sub"), topic: z.string() });
 export const UnsubFrame = z.object({ t: z.literal("unsub"), topic: z.string() });
 export const PingFrame = z.object({ t: z.literal("ping") });
 /** Vault operations a device may ask for. Phase 1 is read-only (NOTES-PLAN.md 7.2). */
-export const VAULT_OPS = ["read", "search", "backlinks", "status"] as const;
+/**
+ * What a device may ask of the vault. Reading, plus the owner's own two writes: `save` (replace an existing note's text,
+ * only if it is still the text the owner opened, then commit it) and `sync` (commit pending changes, fetch, push; never
+ * forced, never merged). The hub lets only a device that may approve send those two. There is no create, delete, rename
+ * or move from a device.
+ */
+export const VAULT_OPS = ["read", "search", "backlinks", "status", "save", "sync"] as const;
+/** The vault ops that change the vault. */
+export const VAULT_WRITE_OPS: readonly VaultOp[] = ["save", "sync"];
 export const VaultOp = z.enum(VAULT_OPS);
 export type VaultOp = z.infer<typeof VaultOp>;
 /** A device asks the vault for something. Relayed to the connector; the answer goes back to this socket only and is never stored. */
@@ -270,6 +278,8 @@ export const RunStartCmd = z.object({
 export const RunInputCmd = z.object({
   t: z.literal("cmd"), id: z.string(), name: z.literal("run.input"), runId: z.string(), text: z.string(),
   attachments: z.array(MessageAttachment).optional(),
+  /** Left out (an older hub): the connector delivers the message after the agent's turn ends. */
+  delivery: InputDelivery.optional(),
 });
 export const RunCancelCmd = z.object({ t: z.literal("cmd"), id: z.string(), name: z.literal("run.cancel"), runId: z.string() });
 export const ApprovalDecisionCmd = z.object({

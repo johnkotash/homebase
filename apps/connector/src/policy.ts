@@ -16,6 +16,7 @@ export type { PermissionMode };
 
 const READ_ONLY_TOOLS = new Set(["Read", "Glob", "Grep", "WebSearch", "WebFetch", "LS", "TodoWrite"]);
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+const SUBAGENT_TOOLS = new Set(["Agent", "Task"]);
 
 const HARD_DENY: Array<[RegExp, string]> = [
   [/\brm\s+-[a-z]*r[a-z]*f?[a-z]*\s+(\/|~|\$HOME)(\s|$)/i, "recursive delete of a root or home directory"],
@@ -63,6 +64,9 @@ export function classify(tool: string, input: unknown, ctx: { cwd: string | null
   for (const [re, why] of HARD_DENY) if (re.test(text)) return { tier: "deny", reason: `Hard deny: ${why}` };
 
   if (READ_ONLY_TOOLS.has(tool) || /^mcp__.+__(get|list|read|search)/.test(tool)) return { tier: "auto", reason: "Read-only tool" };
+  // Starting a sub-agent does nothing by itself: every tool call it makes comes back through this policy.
+  // Checked before the text rules, so a task described as "check the deploy script" is not mistaken for a deploy.
+  if (SUBAGENT_TOOLS.has(tool)) return { tier: "auto", reason: "Starts a sub-agent; each of its tool calls is checked on its own" };
 
   if (EDIT_TOOLS.has(tool)) {
     const path = (input as any)?.file_path ?? (input as any)?.path;

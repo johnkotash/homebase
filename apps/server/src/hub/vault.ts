@@ -1,4 +1,4 @@
-import type { Agent, InboundFrame, VaultFile } from "@homebase/protocol";
+import { VAULT_WRITE_OPS, type Agent, type InboundFrame, type VaultFile } from "@homebase/protocol";
 import { readEntity } from "./tables";
 import type { Peer, WorkspaceHub } from "./WorkspaceHub";
 
@@ -7,8 +7,14 @@ type VaultIndex = Extract<InboundFrame, { t: "vault.index" }>;
 type VaultResponse = Extract<InboundFrame, { t: "vault.response" }>;
 
 const TIMEOUT_MS = 20_000;
-/** One request per device at a time per op (NOTES-PLAN.md 7.2). A newer one replaces the older. */
-const key = (deviceId: string, op: string) => `${deviceId}:${op}`;
+/** A sync fetches and pushes over the network (each with its own git timeout), so it may take longer. */
+const SYNC_TIMEOUT_MS = 150_000;
+/**
+ * One request per device at a time per op (NOTES-PLAN.md 7.2). A newer one replaces the older. Saves are per note, so
+ * saving one note never drops the answer to saving another.
+ */
+const key = (deviceId: string, op: string, args?: Record<string, unknown>) =>
+  op === "save" ? `${deviceId}:save:${typeof args?.path === "string" ? args.path : ""}` : `${deviceId}:${op}`;
 
 /** The online agent that keeps a vault, if any. */
 export function vaultAgent(hub: WorkspaceHub): Agent | undefined {
@@ -23,7 +29,11 @@ export function vaultAgent(hub: WorkspaceHub): Agent | undefined {
  * the socket that asked. Note text passes through here and is never written to the database or the log.
  */
 export class VaultRelay {
-  private pending = new Map<string, { peer: Peer; clientId: string; slot: string; timer: ReturnType<typeof setTimeout> }>();
+  private pending = new Map<string, {
+    peer: Peer; clientId: string; slot: string; timer: ReturnType<typeof setTimeout>;
+    /** An owner write (save, sync): audited once the connector says it is done. */
+    write?: { op: string; agentId: string; path: string | null };
+  }>();
   private slots = new Map<string, string>();
   private seq = 0;
 
@@ -34,13 +44,18 @@ export class VaultRelay {
     const agent = vaultAgent(this.hub);
     const connector = agent?.connectorId ? this.hub.connectorPeer(agent.connectorId) : undefined;
     if (!agent || !connector) return fail("offline", "The vault is not reachable right now. The connector that holds it is offline.");
-    const slot = key(peer.id, frame.op);
+    if (VAULT_WRITE_OPS.includes(frame.op)) {
+      if (!peer.canApprove) return fail("forbidden", "Only a device that may approve can edit or sync the vault. Allow it in Settings → Devices.");
+    }
+    const slot = key(peer.id, frame.op, frame.args);
     const older = this.slots.get(slot);
     if (older) this.settle(older, { ok: false, error: { code: "superseded", message: "Replaced by a newer request" } });
     const id = `vq_${Date.now().toString(36)}_${++this.seq}`;
-    const timer = setTimeout(() => this.settle(id, { ok: false, error: { code: "timeout", message: "The vault did not answer in time." } }), TIMEOUT_MS);
+    const timer = setTimeout(() => this.settle(id, { ok: false, error: { code: "timeout", message: "The vault did not answer in time." } }), frame.op === "sync" ? SYNC_TIMEOUT_MS : TIMEOUT_MS);
     (timer as any).unref?.();
-    this.pending.set(id, { peer, clientId: frame.id, slot, timer });
+    const write = VAULT_WRITE_OPS.includes(frame.op)
+      ? { op: frame.op, agentId: agent.id, path: typeof frame.args?.path === "string" ? frame.args.path.slice(0, 300) : null } : undefined;
+    this.pending.set(id, { peer, clientId: frame.id, slot, timer, write });
     this.slots.set(slot, id);
     connector.send({ t: "vault.request", id, op: frame.op, args: frame.args ?? {}, deviceId: peer.id });
   }
@@ -55,6 +70,15 @@ export class VaultRelay {
     clearTimeout(p.timer);
     this.pending.delete(id);
     if (this.slots.get(p.slot) === id) this.slots.delete(p.slot);
+    if (p.write && out.ok) {
+      // Which note, which device and the commit; never the note's text.
+      const r = (out.result ?? {}) as Record<string, unknown>;
+      const w = p.write;
+      const detail = w.op === "save"
+        ? { path: w.path, commit: typeof r.commit === "string" ? r.commit : null, unchanged: r.unchanged === true }
+        : { committed: typeof r.committed === "number" ? r.committed : null, pushed: r.pushed === true };
+      this.hub.commit(p.peer.id, null, (tx) => tx.audit(`vault.${w.op}`, "agent", w.agentId, detail));
+    }
     p.peer.send({ t: "vault.res", id: p.clientId, ...out });
   }
 

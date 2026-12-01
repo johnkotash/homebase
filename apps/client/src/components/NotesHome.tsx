@@ -9,9 +9,10 @@ import { useNow, useSync } from "../sync/hooks";
 import { color, radius, space } from "../theme";
 import { countDayBullets, plainSnippet } from "../vault/noteMarkdown";
 import {
-  addToToday, askNotes, buildTree, displayTitle, fileName, folderLabel, looksLikeQuestion, openNote, todayIn, useCaptureState, useNote, useNotesAgent,
-  useVaultFiles, useVaultSearch, type TreeNode,
+  addToToday, buildTree, displayTitle, fileName, folderLabel, looksLikeQuestion, openNote, todayIn, useCaptureState, useNote, useNotesAgent,
+  syncVault, useVaultFiles, useVaultSearch, type TreeNode,
 } from "../vault/vault";
+import { openAsk, sendAsk, toggleAsk, useAskPanel } from "../vault/askPanel";
 import { useDictation } from "../voice/useDictation";
 import { MicButton } from "./MicButton";
 import { captureFileLabel } from "./VaultCards";
@@ -87,6 +88,17 @@ function Folder({ node, depth, open, toggle, selectedPath, now }: { node: TreeNo
   );
 }
 
+/** Commit and push the vault now. One sync at a time; the result comes back as a toast. */
+function SyncButton() {
+  const [busy, setBusy] = useState(false);
+  const run = () => {
+    if (busy) return;
+    setBusy(true);
+    void syncVault().finally(() => setBusy(false));
+  };
+  return <IconBtn icon={busy ? "loader" : "upload-cloud"} label={busy ? "Syncing the vault…" : "Commit and push the vault"} onPress={run} active={busy} testID="vault-sync" />;
+}
+
 function VaultStatus({ agent, now }: { agent: Agent; now: number }) {
   const v = agent.vault;
   if (!v) return <Card pad={space.md}><T v="small">{agent.statusNote ?? "The vault is not open on the connector yet."}</T></Card>;
@@ -123,6 +135,8 @@ export function NotesHome({ selectedPath }: { selectedPath?: string }) {
   const [q, setQ] = useState("");
   const [showStatus, setShowStatus] = useState(false);
   const [typed, setTyped] = useState("");
+  const [typing, setTyping] = useState(false);
+  const asking = useAskPanel((s) => s.open);
   const [sheet, setSheet] = useState<string | null>(null);
   const [heard, setHeard] = useState("");
   const acc = useRef("");
@@ -185,7 +199,15 @@ export function NotesHome({ selectedPath }: { selectedPath?: string }) {
     <View style={st.pane}>
       <View style={st.padH}>
         <Header title="Notes" large subtitle={agent?.vault ? `${agent.vault.files} notes · your Obsidian vault` : undefined}
-          right={agent ? <IconBtn icon="more-horizontal" label="Vault status" active={showStatus} onPress={() => setShowStatus((v) => !v)} /> : undefined} />
+          right={agent ? (
+            <>
+              {/* Ask: a conversation with the Notes agent beside the vault (a sheet on a phone). */}
+              <IconBtn icon="message-circle" label={asking ? "Close Ask" : "Ask the Notes agent"} active={asking} onPress={toggleAsk} testID="notes-ask" />
+              {/* Commit and push now (the connector also does it on its own, every few minutes). */}
+              {agent.vault ? <SyncButton /> : null}
+              <IconBtn icon="more-horizontal" label="Vault status" active={showStatus} onPress={() => setShowStatus((v) => !v)} />
+            </>
+          ) : undefined} />
         <View style={st.search}>
           <Icon name="search" size={16} tone={color.textMuted} />
           <TextInput value={q} onChangeText={setQ} placeholder="Search notes" placeholderTextColor={color.textMuted} style={st.searchInput} accessibilityLabel="Search notes"
@@ -248,10 +270,10 @@ export function NotesHome({ selectedPath }: { selectedPath?: string }) {
                   <T v="small" muted style={{ fontSize: 12 }}>{ago(capture.last.createdAt, now)}</T>
                 </Pressable>
               ) : null}
-              {!hasMic || wide ? (
+              {!hasMic || wide || typing ? (
                 <View style={st.typed}>
                   <TextInput value={typed} onChangeText={setTyped} placeholder="Add to today…" placeholderTextColor={color.textMuted} style={st.typedInput} multiline accessibilityLabel="Add to today's note"
-                    testID="add-to-today" onSubmitEditing={addTyped} blurOnSubmit />
+                    testID="add-to-today" onSubmitEditing={addTyped} blurOnSubmit autoFocus={typing} />
                   <Btn small kind={typed.trim() ? "primary" : "secondary"} icon="plus" label="Add" onPress={addTyped} disabled={!typed.trim()} />
                 </View>
               ) : null}
@@ -279,20 +301,22 @@ export function NotesHome({ selectedPath }: { selectedPath?: string }) {
           ) : null}
           <View style={st.dockRow}>
             <View style={{ flex: 1, alignItems: "flex-start" }}>
-              <Btn small kind="ghost" icon="edit-3" label="Type or ask" onPress={() => askNotes(agent, "", "text")} />
+              <Btn small kind="ghost" icon="message-circle" label="Ask" onPress={() => openAsk()} testID="dock-ask" />
             </View>
             <MicButton listening={d.listening} level={d.level} onStart={d.start} onStop={stop} size={76} disabled={d.availability === "unavailable"} label="Hold to dictate today's note" />
-            <View style={{ flex: 1 }} />
+            <View style={{ flex: 1, alignItems: "flex-end" }}>
+              <Btn small kind="ghost" icon="edit-3" label="Type" onPress={() => setTyping((v) => !v)} testID="dock-type" />
+            </View>
           </View>
           <T v="small" muted style={{ textAlign: "center" }}>
-            {d.availability === "unavailable" ? "Speech recognition is unavailable on this device. Use Type or ask." : d.errorText ?? (d.listening ? "Release when you are done" : "Hold to dictate today's note")}
+            {d.availability === "unavailable" ? "Speech recognition is unavailable on this device. Use Type or Ask." : d.errorText ?? (d.listening ? "Release when you are done" : "Hold to dictate today's note")}
           </T>
         </View>
       ) : null}
 
       <MicSheet text={sheet} onChange={setSheet} onDiscard={closeSheet}
         onAdd={() => { addToToday(agent, sheet ?? "", "voice"); closeSheet(); }}
-        onAsk={() => { const t = sheet ?? ""; closeSheet(); askNotes(agent, t, "voice"); }} />
+        onAsk={() => { const t = sheet ?? ""; closeSheet(); if (sendAsk(agent, t, "voice")) openAsk(); }} />
     </View>
   );
 }

@@ -23,7 +23,7 @@ On a Mac, Cmd+D does the same as Ctrl+D.
 
 Dictation in Claude's own apps is a toggle: click the microphone, speak, the words appear in the composer, click again to stop and review, or press Enter to stop and send (Anthropic's dictation page for Claude in Office, which says it is the same dictation as in the Claude apps: claude.com/docs/office-agents/dictation). HomeBase does the same, and adds the hold because the phone's mic button already works that way. No published page was found that documents a Ctrl+D shortcut in the Claude desktop app, so the key itself follows the owner's description, and the behaviour follows that page.
 
-Ctrl+D had no job in this app: there are no other keyboard shortcuts except Enter in the composer, the Electron window has no menu (so no browser accelerators), and Chromium gives Ctrl+D no meaning inside a text field on Windows. The shortcut is not global: it only works while the HomeBase window has the keyboard, so it does not take Ctrl+D away from other programs. It does nothing while a sheet or dialog is open on top of the session.
+Ctrl+D had no job in this app: none of the app's other shortcuts use it (Ctrl+/ lists them; `apps/client/src/shortcuts.ts`), the Electron window has no menu (so no browser accelerators), and Chromium gives Ctrl+D no meaning inside a text field on Windows. The shortcut is not global: it only works while the HomeBase window has the keyboard, so it does not take Ctrl+D away from other programs. It does nothing while a sheet or dialog is open on top of the session.
 
 ## The engine: Whisper, on this PC
 

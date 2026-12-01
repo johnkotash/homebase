@@ -1,26 +1,51 @@
 import { router } from "expo-router";
-import React, { useMemo, useState } from "react";
-import { FlatList, ScrollView, StyleSheet, View } from "react-native";
-import { isLiveRun, type Agent, type Approval, type InboxItem, type Run } from "@homebase/protocol";
+import React, { useEffect, useMemo, useState } from "react";
+import { FlatList, Platform, Pressable, ScrollView, StyleSheet, TextInput, View, type GestureResponderEvent } from "react-native";
+import { isLiveRun, type Agent, type Approval, type InboxBulkAction, type InboxItem, type Run } from "@homebase/protocol";
 import { ago, senderName } from "../format";
+import {
+  INBOX_SORTS, INBOX_STATUSES, PRIORITIES, SNOOZE_PRESETS, SOURCE_GROUPS, affected, clickSelect, inboxCounts, inboxShown, isCustomView,
+  pruneSelection, selectAll, selectedInOrder, snoozeUntil, toggleIn,
+} from "../inboxView";
+import { resetInboxView, runBulk, setInboxView, setSelection, startSelecting, stopSelecting, useInboxUi } from "../inboxStore";
 import { Header } from "../layout/Shell";
-import { byUrgency, isOpen, useList, useMap, useNow, useSync } from "../sync/hooks";
+import { useList, useMap, useNow, useSync } from "../sync/hooks";
+import { showToast } from "../sync/session";
 import { color, priorityColor, radius, space } from "../theme";
-import { AgentAvatar, PriorityChip, RiskBadge, RunStatusChip, SlaCountdown, SourceIcon } from "./bits";
-import { Chip, Empty, Icon, Row, T, Tag } from "./ui";
+import { AgentAvatar, ConfirmDialog, PriorityChip, RiskBadge, RunStatusChip, SlaCountdown, SourceIcon } from "./bits";
+import { ChipRow } from "./ChipRow";
+import { Btn, Chip, Empty, Icon, IconBtn, Row, T, Tag } from "./ui";
 
 const pane = { flex: 1, backgroundColor: color.bg } as const;
 const padH = { paddingHorizontal: space.lg } as const;
 
 // ---------------------------------------------------------------- inbox
-type InboxFilter = "All" | "P0" | "P1" | "P2" | "P3" | "Snoozed" | "Done";
-const FILTERS: InboxFilter[] = ["All", "P0", "P1", "P2", "P3", "Snoozed", "Done"];
+/** Shift and Ctrl/Cmd on a click (web and desktop); a phone tap has neither. */
+function clickMods(e?: GestureResponderEvent): { shift: boolean; toggle: boolean } {
+  const n: any = (e as any)?.nativeEvent ?? e ?? {};
+  return { shift: !!n.shiftKey, toggle: !!(n.ctrlKey || n.metaKey) };
+}
 
-export function InboxRow({ item, now, selected, compact }: { item: InboxItem; now: number; selected?: boolean; compact?: boolean }) {
+export function InboxRow({ item, now, selected, compact, check, checked, onCheck, onPress, onLongPress }: {
+  item: InboxItem; now: number; selected?: boolean; compact?: boolean;
+  /** Show a checkbox (desktop and web always; a phone in select mode). */
+  check?: boolean; checked?: boolean; onCheck?: (e: GestureResponderEvent) => void;
+  /** Replaces opening the item: the inbox list decides between opening and selecting. */
+  onPress?: (e: GestureResponderEvent) => void; onLongPress?: () => void;
+}) {
   const closed = item.status === "done" || item.status === "responded";
+  const open = () => router.navigate(`/inbox/${item.id}` as any);
   return (
-    <Row selected={selected} onPress={() => router.navigate(`/inbox/${item.id}` as any)} accessibilityLabel={`${item.priority} ${item.title}`} style={compact ? { paddingHorizontal: space.md } : undefined}>
+    <Row selected={selected || checked} onPress={onPress ?? open} onLongPress={onLongPress} delayLongPress={350}
+      accessibilityLabel={`${item.priority} ${item.title}${check ? (checked ? ", selected" : ", not selected") : ""}`}
+      style={compact ? { paddingHorizontal: space.md } : undefined}>
       <View style={st.rowH}>
+        {check ? (
+          <Pressable onPress={onCheck ?? onPress} hitSlop={8} accessibilityRole="checkbox" accessibilityState={{ checked: !!checked }} accessibilityLabel={`Select ${item.title}`}
+            style={st.check} testID="inbox-check">
+            <Icon name={checked ? "check-square" : "square"} size={20} tone={checked ? color.accent : color.textMuted} />
+          </Pressable>
+        ) : null}
         <SourceIcon source={item.source} />
         <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
           <T v="heading" numberOfLines={2} style={[{ fontSize: 15 }, closed && { color: color.textDim }]}>{item.title}</T>
@@ -41,46 +66,163 @@ export function InboxRow({ item, now, selected, compact }: { item: InboxItem; no
   );
 }
 
+/** What the select bar has opened: the snooze times or the priorities. */
+type BulkMenu = "snooze" | "priority" | null;
+
+/**
+ * The inbox: combinable filters (status, priority, source, search), four sorts, and bulk actions. The view is per
+ * device and kept across restarts (inboxStore.ts). Select mode: long-press a row on a phone; on desktop and the web,
+ * tick a checkbox or Ctrl/Cmd-click, and Shift-click for a range. Every bulk action is one hub mutation with an Undo toast.
+ */
 export function InboxList({ selectedId }: { selectedId?: string }) {
   const items = useList("inbox_items");
   const now = useNow();
-  const [filter, setFilter] = useState<InboxFilter>("All");
-  const counts = useMemo(() => {
-    const c: Record<InboxFilter, number> = { All: 0, P0: 0, P1: 0, P2: 0, P3: 0, Snoozed: 0, Done: 0 };
-    for (const i of items) {
-      if (i.status === "snoozed") c.Snoozed++;
-      else if (!isOpen(i)) c.Done++;
-      else {
-        c.All++;
-        c[i.priority]++;
-      }
-    }
-    return c;
-  }, [items]);
-  const shown = useMemo(() => {
-    const f = items.filter((i) =>
-      filter === "Snoozed" ? i.status === "snoozed" : filter === "Done" ? i.status === "done" || i.status === "responded"
-      : isOpen(i) && (filter === "All" || i.priority === filter));
-    return filter === "Done" ? f.sort((a, b) => b.updatedAt - a.updatedAt) : f.sort(byUrgency);
-  }, [items, filter]);
+  const { view, selecting, selection } = useInboxUi();
+  const [tools, setTools] = useState(false);
+  const [menu, setMenu] = useState<BulkMenu>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const pointer = Platform.OS === "web"; // desktop (Electron) and the web: the checkboxes are always there
+  const counts = useMemo(() => inboxCounts(items, view), [items, view]);
+  const shown = useMemo(() => inboxShown(items, view), [items, view]);
+  const order = useMemo(() => shown.map((i) => i.id), [shown]);
+  const clearable = useMemo(() => affected(shown, { kind: "done" }), [shown]);
+
+  // A selection only ever holds what the view shows: a filter change, or an item closing elsewhere, drops it.
+  useEffect(() => {
+    const next = pruneSelection(selection, order);
+    if (next !== selection) useInboxUi.setState({ selection: next });
+  }, [order, selection]);
+  useEffect(() => {
+    if (!selecting) setMenu(null);
+  }, [selecting]);
+
+  const picked = useMemo(() => {
+    const byId = new Map(shown.map((i) => [i.id, i]));
+    return selectedInOrder(selection, order).map((id) => byId.get(id)).filter((i): i is InboxItem => !!i);
+  }, [selection, order, shown]);
+
+  const act = (action: InboxBulkAction, list: InboxItem[]) => {
+    const ids = affected(list, action).map((i) => i.id);
+    setMenu(null);
+    if (!ids.length) return showToast("Nothing to change", "Every selected item is already like that.");
+    runBulk(action, ids);
+  };
+  const press = (item: InboxItem) => (e: GestureResponderEvent) => {
+    const m = clickMods(e);
+    if (selecting || m.shift || m.toggle) setSelection(clickSelect(selection, item.id, order, { shift: m.shift }));
+    else router.navigate(`/inbox/${item.id}` as any);
+  };
+  const tick = (item: InboxItem) => (e: GestureResponderEvent) => setSelection(clickSelect(selection, item.id, order, { shift: clickMods(e).shift }));
+
+  const custom = isCustomView(view);
+  const more = tools || view.sources.length > 0 || view.sort !== "urgency";
+  const sortLabel = INBOX_SORTS.find((s) => s.value === view.sort)?.label.toLowerCase() ?? "";
+  const allPicked = order.length > 0 && selection.ids.length === order.length;
+  const plural = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
+
   return (
     <View style={pane}>
-      <View style={padH}><Header title="Inbox" subtitle={`${counts.All} open · sorted by priority, then deadline`} large /></View>
-      <View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.chips}>
-          {FILTERS.map((f) => (
-            <Chip key={f} label={f} count={counts[f]} selected={filter === f} onPress={() => setFilter(f)}
-              tone={f in priorityColor ? priorityColor[f as keyof typeof priorityColor] : undefined} />
-          ))}
-        </ScrollView>
+      <View style={padH}>
+        <Header title="Inbox" large subtitle={`${plural(shown.length)} · ${view.query ? "best match first" : `by ${sortLabel}`}`} />
+        <View style={st.search}>
+          <Icon name="search" size={16} tone={color.textMuted} />
+          <TextInput value={view.query} onChangeText={(q) => setInboxView({ query: q })} placeholder="Search title, sender and snippet" placeholderTextColor={color.textMuted}
+            style={st.searchInput} accessibilityLabel="Search the inbox" autoCapitalize="none" autoCorrect={false} returnKeyType="search" testID="inbox-search" />
+          {view.query ? <IconBtn icon="x" label="Clear search" size={16} onPress={() => setInboxView({ query: "" })} style={st.inBox} /> : null}
+          <IconBtn icon="sliders" label="Source and sort" size={17} active={more} onPress={() => setTools(!tools)} style={st.inBox} />
+        </View>
       </View>
+      <View>
+        <ChipRow contentContainerStyle={st.chips} testID="inbox-filters">
+          {INBOX_STATUSES.map((s) => (
+            <Chip key={s.value} label={s.label} count={counts.statuses[s.value]} selected={view.statuses.includes(s.value)}
+              onPress={() => setInboxView({ statuses: toggleIn(view.statuses, s.value) })} />
+          ))}
+          <View style={st.chipSep} />
+          {PRIORITIES.map((p) => (
+            <Chip key={p} label={p} count={counts.priorities[p]} selected={view.priorities.includes(p)} tone={priorityColor[p]}
+              onPress={() => setInboxView({ priorities: toggleIn(view.priorities, p) })} />
+          ))}
+        </ChipRow>
+      </View>
+      {more ? (
+        <View style={st.tools}>
+          <View style={st.toolRow}>
+            <T v="micro" style={st.toolLabel}>Source</T>
+            <ChipRow style={{ flex: 1, minWidth: 0 }} contentContainerStyle={{ gap: 6 }}>
+              {SOURCE_GROUPS.map((g) => (
+                <Chip key={g.value} label={g.label} count={counts.sources[g.value]} selected={view.sources.includes(g.value)}
+                  onPress={() => setInboxView({ sources: toggleIn(view.sources, g.value) })} />
+              ))}
+            </ChipRow>
+          </View>
+          <View style={st.toolRow}>
+            <T v="micro" style={st.toolLabel}>Sort</T>
+            <ChipRow style={{ flex: 1, minWidth: 0 }} contentContainerStyle={{ gap: 6 }}>
+              {INBOX_SORTS.map((s) => <Chip key={s.value} label={s.label} selected={view.sort === s.value} onPress={() => setInboxView({ sort: s.value })} />)}
+            </ChipRow>
+          </View>
+          {custom ? <Btn small kind="ghost" icon="rotate-ccw" label="Reset filters and sort" onPress={resetInboxView} style={{ alignSelf: "flex-start" }} /> : null}
+        </View>
+      ) : null}
+
+      {selecting ? (
+        <View style={st.bulk} testID="inbox-bulk-bar">
+          <View style={st.bulkHead}>
+            <IconBtn icon="x" label="Stop selecting" size={18} onPress={stopSelecting} />
+            <T v="heading" style={{ flex: 1, fontSize: 15 }}>{selection.ids.length} selected</T>
+            <Btn small kind="ghost" label={allPicked ? "Select none" : `Select all ${order.length}`} disabled={!order.length}
+              onPress={() => setSelection(allPicked ? { ids: [], anchor: null } : selectAll(order))} testID="inbox-select-all" />
+          </View>
+          <ChipRow contentContainerStyle={{ gap: 6 }}>
+            <Btn small icon="check" label="Done" disabled={!picked.length} onPress={() => act({ kind: "done" }, picked)} testID="bulk-done" />
+            <Btn small icon="moon" label="Snooze" kind={menu === "snooze" ? "primary" : "secondary"} disabled={!picked.length} onPress={() => setMenu(menu === "snooze" ? null : "snooze")} testID="bulk-snooze" />
+            <Btn small icon="flag" label="Priority" kind={menu === "priority" ? "primary" : "secondary"} disabled={!picked.length} onPress={() => setMenu(menu === "priority" ? null : "priority")} testID="bulk-priority" />
+            <Btn small icon="rotate-ccw" label="Reopen" disabled={!picked.length} onPress={() => act({ kind: "reopen" }, picked)} testID="bulk-reopen" />
+          </ChipRow>
+          {menu === "snooze" ? (
+            <ChipRow contentContainerStyle={{ gap: 6 }}>
+              {SNOOZE_PRESETS.map((p) => <Chip key={p.value} label={p.label} icon="moon" onPress={() => act({ kind: "snooze", until: snoozeUntil(p.value, Date.now()) }, picked)} />)}
+            </ChipRow>
+          ) : menu === "priority" ? (
+            <ChipRow contentContainerStyle={{ gap: 6 }}>
+              {PRIORITIES.map((p) => <Chip key={p} label={`Move to ${p}`} tone={priorityColor[p]} onPress={() => act({ kind: "priority", priority: p }, picked)} />)}
+            </ChipRow>
+          ) : null}
+        </View>
+      ) : shown.length ? (
+        <View style={[st.viewBar, padH]}>
+          <T v="small" muted style={{ flex: 1, fontSize: 12 }} numberOfLines={1}>{pointer ? "Ctrl-click to select, Shift-click for a range" : "Long-press to select"}</T>
+          <Btn small kind="ghost" icon="check-square" label="Select" onPress={() => startSelecting()} testID="inbox-select" />
+          {clearable.length ? <Btn small kind="ghost" icon="check" label={`Clear all ${clearable.length}`} onPress={() => setConfirmClear(true)} testID="inbox-clear-all" /> : null}
+        </View>
+      ) : null}
+
       <FlatList
         data={shown}
         keyExtractor={(i) => i.id}
-        renderItem={({ item }) => <InboxRow item={item} now={now} selected={item.id === selectedId} />}
+        extraData={selection}
+        keyboardShouldPersistTaps="handled"
+        renderItem={({ item }) => (
+          <InboxRow item={item} now={now} selected={item.id === selectedId} check={pointer || selecting} checked={selection.ids.includes(item.id)}
+            onCheck={tick(item)} onPress={press(item)} onLongPress={selecting ? undefined : () => startSelecting(item.id)} />
+        )}
         contentContainerStyle={{ paddingHorizontal: space.sm, paddingBottom: space.xxl, flexGrow: 1 }}
-        ListEmptyComponent={<Empty icon="inbox" title={filter === "All" ? "Inbox zero" : `Nothing in ${filter}`} body="New items arrive here live, already triaged and on an SLA clock." />}
+        ListEmptyComponent={
+          view.query ? <Empty icon="search" title={`Nothing matches “${view.query}”`} body="Searched titles, senders and snippets in this view." />
+          : custom ? <Empty icon="filter" title="Nothing in this view" body="Change the filters to see the rest."><Btn small label="Reset filters and sort" icon="rotate-ccw" onPress={resetInboxView} /></Empty>
+          : <Empty icon="inbox" title="Inbox zero" body="New items arrive here live, already triaged and on an SLA clock." />
+        }
       />
+      <ConfirmDialog visible={confirmClear} tone={color.accent}
+        title={`Clear ${plural(clearable.length)}?`}
+        body={`Marks the ${plural(clearable.length)} still open in this view done. Items hidden by the filters or the search are not touched. You can undo it right after.`}
+        confirmLabel={`Mark ${clearable.length} done`}
+        onCancel={() => setConfirmClear(false)}
+        onConfirm={() => {
+          setConfirmClear(false);
+          act({ kind: "done" }, clearable);
+        }} />
     </View>
   );
 }
@@ -212,12 +354,24 @@ export function Placeholder({ icon, title, body }: { icon: React.ComponentProps<
 
 const st = StyleSheet.create({
   rowH: { flexDirection: "row", alignItems: "flex-start", gap: space.md },
-  chips: { paddingHorizontal: space.lg, gap: space.sm, paddingBottom: space.md, paddingTop: 2 },
+  chips: { paddingHorizontal: space.lg, gap: space.sm, paddingBottom: space.md, paddingTop: space.md },
+  chipSep: { width: 1, alignSelf: "stretch", marginVertical: 6, backgroundColor: color.border },
+  check: { width: 24, height: 36, alignItems: "center", justifyContent: "center", marginRight: -4 },
+  inBox: { width: 34, height: 34 },
+  tools: { paddingHorizontal: space.lg, paddingBottom: space.md, gap: space.sm },
+  toolRow: { flexDirection: "row", alignItems: "center", gap: space.sm },
+  toolLabel: { width: 52 },
+  viewBar: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingBottom: space.sm },
+  bulk: {
+    marginHorizontal: space.md, marginBottom: space.sm, padding: space.sm, gap: space.sm, borderRadius: radius.md, borderWidth: 1,
+    borderColor: color.borderStrong, backgroundColor: color.surface,
+  },
+  bulkHead: { flexDirection: "row", alignItems: "center", gap: space.sm },
   scratch: { width: 40, height: 40, borderRadius: 13, backgroundColor: color.surface2, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: color.border },
   groupHead: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.sm },
   search: {
     flexDirection: "row", alignItems: "center", gap: space.sm, backgroundColor: color.surface, borderRadius: radius.md, borderWidth: 1, borderColor: color.border,
-    paddingHorizontal: space.md, height: 46,
+    paddingLeft: space.md, paddingRight: 6, height: 46,
   },
-  searchInput: { flex: 1, color: color.text, fontSize: 15, height: 44, outlineStyle: "none" } as any,
+  searchInput: { flex: 1, minWidth: 0, color: color.text, fontSize: 15, height: 44, outlineStyle: "none" } as any,
 });

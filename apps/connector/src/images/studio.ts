@@ -241,9 +241,9 @@ export class ImageStudio {
         });
         return {
           ...handle,
-          input: (text, attachments) => {
+          input: (text, attachments, delivery) => {
             this.ownerText.set(ctx.run.id, text);
-            handle.input(text, attachments);
+            handle.input(text, attachments, delivery);
           },
         };
       },

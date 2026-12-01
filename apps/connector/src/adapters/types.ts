@@ -1,4 +1,4 @@
-import type { ApprovalDecisionCmd, ApprovalRequest, MessageAttachment, RunEventKind, RunStatus } from "@homebase/protocol";
+import type { ApprovalDecisionCmd, ApprovalRequest, InputDelivery, MessageAttachment, RunEventKind, RunStatus } from "@homebase/protocol";
 
 export type ApprovalDraft = Omit<ApprovalRequest, "id" | "runId" | "requestedAt">;
 export type ApprovalDecision = Pick<ApprovalDecisionCmd, "decision" | "message" | "answers" | "remember"> & { mode?: "manual" | "auto" | null };
@@ -28,8 +28,12 @@ export interface RunContext {
 }
 
 export interface RunHandle {
-  /** Follow-up user message into a live run, with any pictures the owner attached to it. */
-  input(text: string, attachments?: MessageAttachment[]): void;
+  /**
+   * Follow-up user message into a live run, with any pictures the owner attached to it. `delivery` says whether it
+   * may interrupt the agent's turn (see InputDelivery); left out, it waits for the turn to end. Adapters that cannot
+   * interrupt treat every message as left out.
+   */
+  input(text: string, attachments?: MessageAttachment[], delivery?: InputDelivery): void;
   cancel(): void;
   /** The owner changed the chat's mode while this run is live. Adapters without modes leave it out. */
   setMode?(mode: "manual" | "auto"): void;

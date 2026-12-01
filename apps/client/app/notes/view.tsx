@@ -3,30 +3,41 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Placeholder } from "../../src/components/lists";
+import { NoteEditor } from "../../src/components/NoteEditor";
 import { NoteMarkdown } from "../../src/components/NoteMarkdown";
+import { NotesFrame } from "../../src/components/NotesAsk";
 import { NotesHome } from "../../src/components/NotesHome";
 import { Btn, Icon, IconBtn, Row, T, Tag } from "../../src/components/ui";
 import { ago } from "../../src/format";
-import { Header, Split } from "../../src/layout/Shell";
+import { Header } from "../../src/layout/Shell";
 import { useNow, useSync } from "../../src/sync/hooks";
+import type { NoteBody } from "../../src/vault/cache";
 import { color, space } from "../../src/theme";
 import { findTarget, parseNote, plainSnippet } from "../../src/vault/noteMarkdown";
-import { askNotes, fileName, openNote, useBacklinks, useNote, useNotesAgent } from "../../src/vault/vault";
+import { openAsk, useAskPanel } from "../../src/vault/askPanel";
+import { fileName, openNote, useBacklinks, useNote } from "../../src/vault/vault";
 
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) || undefined;
 
-/** A note from the vault, rendered. Read-only: editing comes with the app editor; for now changes are made in Obsidian. */
+/**
+ * A note from the vault, rendered. The pencil opens its markdown for editing (online, a note shown in full; the hub
+ * refuses a device that may not approve); Save writes it back and commits it as the owner, and the note renders again.
+ */
 function Note({ path, day, heading, line }: { path: string; day?: string; heading?: string; line?: number }) {
   const insets = useSafeAreaInsets();
-  const agent = useNotesAgent();
+  const asking = useAskPanel((s) => s.open);
   const now = useNow(30_000);
   const online = useSync((s) => s.status === "online");
   const [reload, setReload] = useState(0);
   const state = useNote(path, reload);
+  const [editing, setEditing] = useState(false);
+  // The note as just saved, shown until the vault's own copy catches up (same text, so no flicker).
+  const [saved, setSaved] = useState<NoteBody | null>(null);
   const backlinks = useBacklinks(path);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const bodyY = useRef(0);
-  const note = state.note;
+  const note = saved && (!state.note || state.note.hash !== saved.hash) && saved.at > (state.note?.at ?? 0) ? saved : state.note;
+  const canEdit = !!note && online && !note.truncated && !(state.cached && state.status !== "ready");
   const target = useMemo(() => (note ? findTarget(parseNote(note.text).blocks, { day, heading, line }) : -1), [note, day, heading, line]);
   const jumped = useRef<string | null>(null);
   useEffect(() => {
@@ -42,9 +53,26 @@ function Note({ path, day, heading, line }: { path: string; day?: string; headin
     <View style={st.pane}>
       <View style={st.head}>
         <Header title={note?.title ?? fileName(path)} subtitle={[folder, freshness].filter(Boolean).join(" · ")} back="/notes"
-          right={<IconBtn icon="refresh-cw" label="Reload note" size={17} onPress={() => setReload((n) => n + 1)} />} />
+          right={editing ? undefined : (
+            <>
+              {canEdit ? <IconBtn icon="edit-2" label="Edit note" size={17} onPress={() => setEditing(true)} testID="note-edit" /> : null}
+              <IconBtn icon="refresh-cw" label="Reload note" size={17} onPress={() => setReload((n) => n + 1)} />
+            </>
+          )} />
       </View>
-      {!note ? (
+      {editing && note ? (
+        <NoteEditor key={note.hash} path={path} note={note}
+          onSaved={(n) => {
+            setSaved(n);
+            setEditing(false);
+          }}
+          onClose={() => setEditing(false)}
+          onReload={() => {
+            setEditing(false);
+            setSaved(null);
+            setReload((n) => n + 1);
+          }} />
+      ) : !note ? (
         state.status === "error"
           ? <Placeholder icon={online ? "alert-circle" : "wifi-off"} title={online ? "This note could not be opened" : "Not available offline"} body={state.error} />
           : <Placeholder icon="file-text" title="Opening…" />
@@ -84,7 +112,8 @@ function Note({ path, day, heading, line }: { path: string; day?: string; headin
       )}
       <View style={[st.foot, { paddingBottom: Math.max(insets.bottom, space.sm) }]}>
         <T v="small" muted numberOfLines={1} style={{ flex: 1, fontSize: 12 }}>{path}</T>
-        <Btn small icon="message-circle" label="Ask the Notes agent" onPress={() => askNotes(agent, "", "text")} />
+        {/* Ask about this note: the Ask panel opens beside the note (a sheet on a phone) with this note as the context. */}
+        {asking ? null : <Btn small icon="message-circle" label="Ask about this note" onPress={() => openAsk({ about: true })} testID="ask-about-this-note" />}
       </View>
     </View>
   );
@@ -95,7 +124,7 @@ export default function NoteScreen() {
   const path = one(p.path);
   const line = Number(one(p.line));
   return (
-    <Split show="detail" list={<NotesHome selectedPath={path} />}
+    <NotesFrame show="detail" notePath={path} list={<NotesHome selectedPath={path} />}
       detail={path ? <Note key={path} path={path} day={one(p.day)} heading={one(p.heading)} line={Number.isFinite(line) && line > 0 ? line : undefined} /> : <Placeholder icon="file-text" title="No note chosen" />} />
   );
 }

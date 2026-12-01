@@ -1,5 +1,5 @@
 import { router } from "expo-router";
-import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import {
   SESSION_FILTERS, SESSION_SORTS, UNSORTED, buildSessionRows, describeChoice, digestText, effectiveModelChoice, filterSessions, newId, offersFolders, offersModels, recapIsStale,
@@ -10,12 +10,15 @@ import { inScope } from "@homebase/protocol";
 import { ago, dayTime } from "../format";
 import { Header } from "../layout/Shell";
 import { setSessionView, useSessionView } from "../sessionView";
+import { stepThrough } from "../shortcuts";
+import { takePending, useShortcut } from "../useShortcuts";
 import { useMap, useNow, useSync } from "../sync/hooks";
 import { mutate } from "../sync/session";
 import { color, radius, space, tint } from "../theme";
 import { AgentAvatar } from "./bits";
 import { FolderPicker, startsIn } from "./Folders";
 import { AnswerMarkdown } from "./NoteMarkdown";
+import { ChipRow } from "./ChipRow";
 import { Field, Input, Sheet } from "./Sheet";
 import { Btn, Chip, Dot, Empty, Icon, IconBtn, Row, T, Tag, type IconName } from "./ui";
 
@@ -280,11 +283,13 @@ export function NewSessionSheet({ visible, onClose, projectId }: { visible: bool
 
 // ---------------------------------------------------------------- the list
 
-export function SearchBox({ value, onChange, placeholder, right, testID }: { value: string; onChange: (v: string) => void; placeholder: string; right?: React.ReactNode; testID?: string }) {
+export function SearchBox({ value, onChange, placeholder, right, testID, inputRef }: {
+  value: string; onChange: (v: string) => void; placeholder: string; right?: React.ReactNode; testID?: string; inputRef?: React.Ref<React.ComponentRef<typeof TextInput>>;
+}) {
   return (
     <View style={st.search}>
       <Icon name="search" size={16} tone={color.textMuted} />
-      <TextInput value={value} onChangeText={onChange} placeholder={placeholder} placeholderTextColor={color.textMuted} style={st.searchInput}
+      <TextInput ref={inputRef} value={value} onChangeText={onChange} placeholder={placeholder} placeholderTextColor={color.textMuted} style={st.searchInput}
         accessibilityLabel={placeholder} autoCapitalize="none" autoCorrect={false} returnKeyType="search" testID={testID} />
       {value ? <IconBtn icon="x" label="Clear search" size={16} onPress={() => onChange("")} style={st.inBox} /> : null}
       {right}
@@ -319,6 +324,7 @@ export function SessionList({ selectedId }: { selectedId?: string }) {
     return list;
   }, [rows, view.filter, selectedId]);
   const unreadTotal = useMemo(() => rows.filter((r) => r.unread && !r.thread.archived).length, [rows]);
+  const searchInput = useRef<React.ComponentRef<typeof TextInput>>(null);
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: inFilter.length, [UNSORTED]: 0 };
     for (const r of inFilter) {
@@ -349,17 +355,43 @@ export function SessionList({ selectedId }: { selectedId?: string }) {
   const shownCount = view.filter === "unread" ? inFilter.filter((r) => r.unread && inScope(r, scope)).length : counts[scope === "all" ? "all" : scope] ?? 0;
   // "3 open", "1 needs you", "2 need you".
   const countLabel = view.filter === "attention" ? `${shownCount} need${shownCount === 1 ? "s" : ""} you` : `${shownCount} ${filterLabel}`;
+
+  // Keyboard (desktop): Ctrl+N new session, Ctrl+Shift+F / Ctrl+K search every session, Alt+Up/Down move through the list.
+  // Ctrl+F lands here only where no session is open beside the list.
+  const focusSearch = useCallback((everywhere: boolean) => {
+    if (everywhere) setSessionView({ scope: "all" });
+    setTimeout(() => {
+      searchInput.current?.focus();
+      (searchInput.current as any)?.select?.();
+    }, 30);
+  }, []);
+  useShortcut("new", () => setCreating(true));
+  useShortcut("searchAll", () => focusSearch(true));
+  useShortcut("find", () => focusSearch(false));
+  const ids = hits.map((h) => h.row.thread.id);
+  const go = (dir: 1 | -1) => {
+    const next = stepThrough(ids, selectedId, dir);
+    if (next) router.navigate(`/chats/${next}` as any);
+  };
+  useShortcut("prevSession", () => go(-1));
+  useShortcut("nextSession", () => go(1));
+  // A shortcut pressed on another screen that brought us here.
+  useEffect(() => {
+    if (takePending("new")) setCreating(true);
+    else if (takePending("searchAll")) focusSearch(true);
+  }, [focusSearch]);
+
   return (
     <View style={pane}>
       <View style={st.padH}>
         <Header title="Sessions" large
           subtitle={query ? `${hits.length} match${hits.length === 1 ? "" : "es"} · ${scopeName(scope, projects)}` : `${countLabel} · ${scopeName(scope, projects)}`}
           right={<Btn small kind="primary" icon="plus" label="New" onPress={() => setCreating(true)} testID="new-session" />} />
-        <SearchBox value={view.query} onChange={(q) => setSessionView({ query: q })} placeholder="Search sessions, notes and messages" testID="session-search"
+        <SearchBox value={view.query} onChange={(q) => setSessionView({ query: q })} placeholder="Search sessions, notes and messages" testID="session-search" inputRef={searchInput}
           right={<IconBtn icon="sliders" label="Filter and sort" size={17} active={tools || custom} onPress={() => setTools(!tools)} style={st.inBox} />} />
       </View>
       <View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.chips}>
+        <ChipRow contentContainerStyle={st.chips} testID="session-scopes">
           {unreadTotal > 0 || view.filter === "unread" ? (
             <>
               <Chip label="Unread" count={unreadTotal} selected={view.filter === "unread"}
@@ -372,21 +404,21 @@ export function SessionList({ selectedId }: { selectedId?: string }) {
           {projectList.map((p) => (
             <Chip key={p.id} label={p.name} icon="folder" count={counts[p.id] ?? 0} selected={scope === p.id} onPress={() => setSessionView({ scope: p.id })} />
           ))}
-        </ScrollView>
+        </ChipRow>
       </View>
       {tools || custom ? (
         <View style={st.tools}>
           <View style={st.toolRow}>
             <T v="micro" style={st.toolLabel}>Show</T>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+            <ChipRow style={{ flex: 1, minWidth: 0 }} contentContainerStyle={{ gap: 6 }}>
               {SESSION_FILTERS.map((f) => <Chip key={f.value} label={f.label} selected={view.filter === f.value} onPress={() => setSessionView({ filter: f.value })} />)}
-            </ScrollView>
+            </ChipRow>
           </View>
           <View style={st.toolRow}>
             <T v="micro" style={st.toolLabel}>Sort</T>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+            <ChipRow style={{ flex: 1, minWidth: 0 }} contentContainerStyle={{ gap: 6 }}>
               {SESSION_SORTS.map((s) => <Chip key={s.value} label={s.label} selected={!query && view.sort === s.value} onPress={() => setSessionView({ sort: s.value })} />)}
-            </ScrollView>
+            </ChipRow>
           </View>
           {query ? <T v="small" muted style={{ fontSize: 12 }}>While you search, the best match comes first.</T> : null}
         </View>

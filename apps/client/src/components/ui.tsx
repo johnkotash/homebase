@@ -89,6 +89,8 @@ export function Chip({ label, selected, onPress, tone, count, icon }: {
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ selected }}
+      // The web drops accessibilityState on a button; ChipRow finds the selected chip by this.
+      aria-selected={!!selected}
       onPress={onPress}
       style={({ pressed, hovered }: any) => [
         s.chip, selected ? { backgroundColor: tint(c, 0.16), borderColor: tint(c, 0.6) } : null, hovered && !selected && s.hover, pressed && s.pressed,

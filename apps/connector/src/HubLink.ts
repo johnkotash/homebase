@@ -310,7 +310,7 @@ export class HubLink {
           this.startRun(cmd.run);
           break;
         case "run.input":
-          this.runs.get(cmd.runId)?.handle.input(cmd.text, cmd.attachments?.length ? cmd.attachments : undefined);
+          this.runs.get(cmd.runId)?.handle.input(cmd.text, cmd.attachments?.length ? cmd.attachments : undefined, cmd.delivery);
           break;
         case "run.cancel": {
           const run = this.runs.get(cmd.runId);
