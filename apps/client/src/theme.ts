@@ -35,6 +35,11 @@ export const color = {
  * are the P0 and P1 tokens; success and info are two quiet hues that exist nowhere else in the app.
  */
 export const toneColor: Record<Tone, string> = { critical: color.p0, warning: color.p1, success: "#7BC79A", info: "#8DB6EC" };
+/**
+ * Find in a session: the words that match are marked like a browser's find, yellow, and orange in the match Find is on.
+ * The one place yellow appears; it marks a search, never meaning.
+ */
+export const findMark = { hit: "#FFE066", current: "#FF9F1C", ink: "#000000" } as const;
 export const toneLabel: Record<Tone, string> = { critical: "Critical", warning: "Warning", success: "Success", info: "Note" };
 
 export const priorityColor: Record<Priority, string> = { P0: color.p0, P1: color.p1, P2: color.p2, P3: color.p3 };

@@ -37,15 +37,26 @@ export interface FakeCall {
   killed: boolean;
   /** Value of a `--flag value` pair. */
   arg(flag: string): string | undefined;
+  /** Control requests written to stdin (an interrupt), in order. */
+  controls: Array<Record<string, any>>;
+  /** Writes one stdout line now, for a script that streams part of a turn before it waits. */
+  write(line: string): void;
 }
 
 type Script = (call: FakeCall, turn: number, text: string) => string[] | Promise<string[]>;
 
 /** Stands in for the `claude` child process: answers each stdin message with scripted stdout lines. */
-export function fakeClaude(script: Script, opts: { exitCode?: number; stderr?: string; exitAfterTurn?: boolean; onStdinEnd?: (call: FakeCall) => void } = {}) {
+export function fakeClaude(script: Script, opts: {
+  exitCode?: number; stderr?: string; exitAfterTurn?: boolean; onStdinEnd?: (call: FakeCall) => void;
+  /** A control request arrived (the CLI answers it on stdout at once, as the real one does). */
+  onControl?: (call: FakeCall, request: Record<string, any>) => void;
+} = {}) {
   const calls: FakeCall[] = [];
   const spawn: any = (file: string, args: string[], options: any) => {
-    const call: FakeCall = { file, args, options, inputs: [], contents: [], killed: false, arg: (f) => (args.includes(f) ? args[args.indexOf(f) + 1] : undefined) };
+    const call: FakeCall = {
+      file, args, options, inputs: [], contents: [], killed: false, arg: (f) => (args.includes(f) ? args[args.indexOf(f) + 1] : undefined),
+      controls: [], write: (line) => void (!closed && proc.stdout.write(line + "\n")),
+    };
     calls.push(call);
     const proc: any = new EventEmitter();
     proc.stdin = new PassThrough();
@@ -71,7 +82,14 @@ export function fakeClaude(script: Script, opts: { exitCode?: number; stderr?: s
       const lines = buf.split("\n");
       buf = lines.pop() ?? "";
       for (const l of lines.filter(Boolean)) {
-        const content = JSON.parse(l).message.content as Array<Record<string, any>>;
+        const parsed = JSON.parse(l);
+        if (parsed.type === "control_request") {
+          call.controls.push(parsed);
+          call.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: parsed.request_id, response: {} } }));
+          opts.onControl?.(call, parsed);
+          continue;
+        }
+        const content = parsed.message.content as Array<Record<string, any>>;
         call.contents!.push(content);
         const text = (content.find((b) => b.type === "text")?.text ?? "") as string;
         const turn = call.inputs.push(text) - 1;

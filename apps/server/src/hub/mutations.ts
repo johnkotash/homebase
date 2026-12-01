@@ -4,8 +4,9 @@ import {
 } from "@homebase/protocol";
 import { attachmentRow, toMessageAttachment } from "../attachments";
 import { MutationError, type Tx } from "./WorkspaceHub";
-import { decideApproval } from "./approvals";
+import { decideApproval, setAsidePendingApprovals } from "./approvals";
 import { newSessionFolders, setFolders } from "./folders";
+import { bulkInbox, inboxChange, undoInboxBatch } from "./inbox";
 import { markRead } from "./readState";
 import { cancelRun, resolveMode, startRun } from "./runs";
 import { setModelChoice } from "./sessions";
@@ -14,8 +15,6 @@ import { dictationPrompt } from "./vault";
 
 type Device = { id: string; canApprove: boolean; name?: string };
 type Handler<N extends MutationName> = (tx: Tx, args: MutationArgs<N>, device: Device) => void;
-
-const OPEN_STATUSES = ["new", "triaged", "in_progress", "snoozed"];
 
 /** A project's default agent and working directory, checked: the directory must be one that agent offers. */
 function projectDefaults(tx: Tx, agentId: string | null, cwd: string | null): { defaultAgentId: string | null; defaultCwd: string | null } {
@@ -140,7 +139,11 @@ export const MUTATION_HANDLERS: { [N in MutationName]: Handler<N> } = {
     if (th.agentId) {
       const agent = tx.get("agents", th.agentId);
       if (live && agent?.connectorId) {
-        tx.command(agent.connectorId, { name: "run.input", runId: live.id, text: dictationPrompt(agent, a, device), ...pics });
+        // The agent is working: the message goes into the live run (at its next step, or at once when asked), and
+        // anything it is waiting on the owner for is set aside, since the owner answered with this message instead.
+        // The message is sent first, so the connector already holds it when the declined step ends.
+        tx.command(agent.connectorId, { name: "run.input", runId: live.id, text: dictationPrompt(agent, a, device), ...pics, delivery: a.delivery ?? "next" });
+        setAsidePendingApprovals(tx, live, device.id);
       } else if (agent?.connectorId) {
         runId = startRun(tx, { runId: newId("run"), agentId: th.agentId, threadId: th.id, prompt: dictationPrompt(agent, a, device), ...pics }).id;
       }
@@ -170,7 +173,8 @@ export const MUTATION_HANDLERS: { [N in MutationName]: Handler<N> } = {
         id: newId("msg"), threadId: run.threadId, role: "user", text: a.text, source: "text", runId: run.id, authorDeviceId: tx.actorId, createdAt: tx.now,
       });
     }
-    tx.command(agent.connectorId, { name: "run.input", runId: run.id, text: a.text });
+    tx.command(agent.connectorId, { name: "run.input", runId: run.id, text: a.text, delivery: a.delivery ?? "next" });
+    setAsidePendingApprovals(tx, run, tx.actorId);
   },
 
   "run.cancel": (tx, a) => cancelRun(tx, a.runId),
@@ -180,39 +184,19 @@ export const MUTATION_HANDLERS: { [N in MutationName]: Handler<N> } = {
   "inbox.update": (tx, a) => {
     const item = tx.get("inbox_items", a.itemId);
     if (!item) throw new MutationError("not_found", "Inbox item not found");
-    const next = { ...item, updatedAt: tx.now };
     if (a.priority && a.priority !== item.priority) {
-      next.priority = a.priority;
-      next.triageReason = `You changed this from ${item.priority} to ${a.priority}`;
       tx.audit("inbox.reprioritize", "inbox_item", item.id, { from: item.priority, to: a.priority, source: item.source, sender: item.sender });
     }
+    // Status, priority and snooze move the same way here and in a bulk action (inbox.ts).
+    const next = inboxChange(tx, item, a);
     if (a.assignedAgentId !== undefined) next.assignedAgentId = a.assignedAgentId;
     if (a.linkedThreadId !== undefined) next.linkedThreadId = a.linkedThreadId;
-    if (a.status && a.status !== item.status) {
-      next.status = a.status;
-      if (a.status === "responded" || a.status === "done") {
-        // Responding stops the clock. A deadline that already passed stays breached.
-        next.respondedAt = item.respondedAt ?? tx.now;
-        if (item.slaState === "running" || item.slaState === "warning") {
-          next.slaState = item.slaDueAt != null && tx.now > item.slaDueAt ? "breached" : "met";
-        }
-        next.snoozeUntil = null;
-      } else if (a.status === "snoozed") {
-        if (a.snoozeUntil == null) throw new MutationError("invalid_args", "snoozeUntil is required to snooze");
-      } else if (OPEN_STATUSES.includes(a.status)) {
-        next.snoozeUntil = null;
-        if (item.status === "responded" || item.status === "done") {
-          // Re-opened: the clock picks up where the calendar says it should be.
-          next.respondedAt = null;
-          const st = slaStateAt(tx.now, item.slaDueAt, item.slaWarnAt);
-          next.slaState = st;
-        }
-      }
-    }
-    // Snoozing never pauses the SLA clock.
-    if (a.snoozeUntil !== undefined && next.status === "snoozed") next.snoozeUntil = a.snoozeUntil;
     tx.upsert("inbox_items", next);
   },
+
+  "inbox.bulk": (tx, a) => bulkInbox(tx, a),
+
+  "inbox.undo": (tx, a) => undoInboxBatch(tx, a),
 
   "inbox.capture": (tx, a) => {
     if (tx.get("inbox_items", a.itemId)) throw new MutationError("conflict", "Item already exists");

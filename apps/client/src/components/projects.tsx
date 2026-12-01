@@ -8,6 +8,7 @@ import {
 import { ago } from "../format";
 import { Header, Screen } from "../layout/Shell";
 import { setSessionView } from "../sessionView";
+import { useShortcut } from "../useShortcuts";
 import { useMap, useNow } from "../sync/hooks";
 import { mutate } from "../sync/session";
 import { color, radius, space } from "../theme";
@@ -18,6 +19,7 @@ import { Placeholder, RunRow } from "./lists";
 import { NewSessionSheet, SearchBox, SessionRowView, SessionSheet, SessionStatusTag, createSession, useSessionRows } from "./sessions";
 import { Field, Input, Sheet } from "./Sheet";
 import { Btn, Card, Chip, Empty, Icon, IconBtn, Row, SectionTitle, T, Tag } from "./ui";
+import { ChipRow } from "./ChipRow";
 
 /**
  * Projects: one tap to everything about a piece of work. A project is the folder its sessions are
@@ -125,6 +127,8 @@ export function ProjectList({ selectedId }: { selectedId?: string }) {
   const stats = useProjectStats(rows, projects);
   const now = useNow();
   const [creating, setCreating] = useState(false);
+  // Ctrl+N on the Projects screen: a new project (everywhere else it is a new session).
+  useShortcut("new", () => setCreating(true), { priority: 5 });
   const [showArchived, setShowArchived] = useState(false);
   const all = Object.values(projects);
   const archived = all.filter((p) => p.archived).length;
@@ -395,10 +399,10 @@ export function ProjectStrip() {
   return (
     <>
       <SectionTitle title="Projects" count={list.length} action="All projects" onAction={() => router.navigate("/projects" as any)} />
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }} style={{ marginHorizontal: -2 }}>
+      <ChipRow contentContainerStyle={{ gap: space.sm }} style={{ marginHorizontal: -2 }}>
         {list.map((p) => tile(p.id, p.name, stats[p.id], () => router.navigate(`/projects/${p.id}` as any)))}
         {un.sessions ? tile(UNSORTED, "Unsorted", un, () => { setSessionView({ scope: UNSORTED, filter: "open", query: "" }); router.navigate("/chats" as any); }, true) : null}
-      </ScrollView>
+      </ChipRow>
     </>
   );
 }

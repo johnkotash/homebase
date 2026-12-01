@@ -73,7 +73,7 @@ describe("frames", () => {
 describe("mutations", () => {
   it("covers the v1 mutation table", () => {
     expect(MUTATION_NAMES.sort()).toEqual([
-      "approval.decide", "device.update", "folders.set", "images.set", "inbox.capture", "inbox.update", "message.send", "mode.set", "model.set", "note.delete", "note.upsert",
+      "approval.decide", "device.update", "folders.set", "images.set", "inbox.bulk", "inbox.capture", "inbox.undo", "inbox.update", "message.send", "mode.set", "model.set", "note.delete", "note.upsert",
       "project.create", "project.delete", "project.update", "run.cancel",
       "run.input", "run.start", "settings.update", "thread.create", "thread.read", "thread.recap", "thread.update",
     ]);
@@ -86,6 +86,9 @@ describe("mutations", () => {
     expect(MUTATIONS["message.send"].safeParse({ threadId: "thr_1", messageId: "msg_1", text: "Deploy the staging fix", source: "voice" }).success).toBe(true);
     expect(MUTATIONS["message.send"].safeParse({ threadId: "thr_1", messageId: "msg_1", text: "", source: "voice" }).success).toBe(false);
     expect(MUTATIONS["message.send"].safeParse({ threadId: "thr_1", messageId: "msg_1", text: "x", source: "telepathy" }).success).toBe(false);
+    expect(MUTATIONS["message.send"].safeParse({ threadId: "thr_1", messageId: "msg_1", text: "x", source: "text", delivery: "now" }).success).toBe(true);
+    expect(MUTATIONS["message.send"].safeParse({ threadId: "thr_1", messageId: "msg_1", text: "x", source: "text", delivery: "later" }).success).toBe(false);
+    expect(MUTATIONS["run.input"].safeParse({ runId: "run_1", text: "x", delivery: "next" }).success).toBe(true);
     expect(MUTATIONS["approval.decide"].safeParse({ approvalId: "apr_1", decision: "maybe" }).success).toBe(false);
     expect(MUTATIONS["inbox.update"].safeParse({ itemId: "inb_1", priority: "P9" }).success).toBe(false);
     expect(MUTATIONS["inbox.update"].safeParse({ itemId: "inb_1", status: "responded" }).success).toBe(true);
@@ -123,7 +126,9 @@ describe("vault", () => {
     expect(MessageCard.safeParse({ ...card, date: "2026-11-19" }).success).toBe(false);
     expect(MUTATIONS["message.send"].safeParse({ threadId: "t", messageId: "m", text: "hi", source: "voice", capturedAt: 1795111522000, tz: "America/New_York" }).success).toBe(true);
     for (const op of ["read", "search", "backlinks", "status"]) expect(VaultReqFrame.safeParse({ t: "vault.req", id: "1", op, args: {} }).success).toBe(true);
-    for (const op of ["save", "create", "delete", "rename", "move"]) expect(VaultReqFrame.safeParse({ t: "vault.req", id: "1", op, args: {} }).success).toBe(false);
+    // The owner may save a note and sync from a device (the hub lets only a device that may approve); nothing else writes.
+    for (const op of ["save", "sync"]) expect(VaultReqFrame.safeParse({ t: "vault.req", id: "1", op, args: {} }).success).toBe(true);
+    for (const op of ["create", "delete", "rename", "move"]) expect(VaultReqFrame.safeParse({ t: "vault.req", id: "1", op, args: {} }).success).toBe(false);
     // The index frame carries metadata only: there is no field for a note's text.
     expect(Object.keys(VaultIndexFrame.shape.upserts.element.shape).sort()).toEqual(["folder", "hash", "id", "mtime", "path", "size", "summary", "tags", "title", "type"]);
   });

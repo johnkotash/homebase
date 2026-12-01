@@ -1,9 +1,10 @@
 import { z } from "zod";
-import { InboxStatus, PermissionMode, Priority, RunMode } from "./enums";
+import { InboxStatus, InputDelivery, PermissionMode, Priority, RunMode } from "./enums";
 import { Effort, ModelName } from "./models";
 import { ImageRoute } from "./images";
 import { FolderList, FolderPath } from "./folders";
 import { MAX_ATTACHMENTS, MessageAttachment } from "./attachments";
+import { InboxBatchId, InboxBatchIds, InboxBulkAction } from "./inbox";
 
 export const MUTATIONS = {
   "thread.create": z.object({
@@ -48,6 +49,8 @@ export const MUTATIONS = {
     attachments: z.array(MessageAttachment).max(MAX_ATTACHMENTS).optional(),
     /** Set for a dictation meant for the daily note: when it was spoken (device clock) and the device's time zone. */
     capturedAt: z.number().int().optional(), tz: z.string().max(60).optional(),
+    /** Only matters while the session's agent is working. Left out: "next". */
+    delivery: InputDelivery.optional(),
   }).refine((a) => a.text.length > 0 || !!a.attachments?.length, { message: "A message needs text or an image", path: ["text"] }),
   "run.start": z.object({
     runId: z.string(), agentId: z.string(), threadId: z.string().nullable().optional(), prompt: z.string().min(1).max(20000),
@@ -57,7 +60,7 @@ export const MUTATIONS = {
       model: ModelName.optional(), effort: Effort.optional(),
     }).optional(),
   }),
-  "run.input": z.object({ runId: z.string(), text: z.string().min(1).max(20000) }),
+  "run.input": z.object({ runId: z.string(), text: z.string().min(1).max(20000), delivery: InputDelivery.optional() }),
   "run.cancel": z.object({ runId: z.string() }),
   "approval.decide": z.object({
     approvalId: z.string(), decision: z.enum(["approve", "deny"]), message: z.string().max(2000).nullable().optional(),
@@ -70,6 +73,17 @@ export const MUTATIONS = {
     snoozeUntil: z.number().int().nullable().optional(), assignedAgentId: z.string().nullable().optional(),
     linkedThreadId: z.string().nullable().optional(),
   }),
+  /**
+   * One action on many inbox items at once (mark done, reopen, snooze, change priority): one mutation, one
+   * transaction, one audit entry. The hub keeps what each changed item was before, under `batchId`, for `inbox.undo`.
+   * Ids the hub no longer has are skipped.
+   */
+  "inbox.bulk": z.object({ batchId: InboxBatchId, itemIds: InboxBatchIds, action: InboxBulkAction }),
+  /**
+   * Puts every item of a bulk batch back the way it was (status, priority, snooze, SLA state). An item changed
+   * again since the batch keeps that newer change. Undoing a batch twice is a no-op.
+   */
+  "inbox.undo": z.object({ batchId: InboxBatchId }),
   "inbox.capture": z.object({ itemId: z.string(), title: z.string().min(1).max(500), body: z.string().max(20000).optional(), priority: Priority.optional() }),
   "note.upsert": z.object({
     noteId: z.string(), title: z.string().max(300), body: z.string().max(200000), baseRev: z.number().int().optional(),

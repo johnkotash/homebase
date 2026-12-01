@@ -16,7 +16,8 @@ import { parseLinks, resolveLink, type Backlink, type NoteLink } from "./links";
 /**
  * The vault service (NOTES-PLAN.md 2.4, 3, 5, 7.1): the only code that reads or writes the Obsidian
  * vault for HomeBase. Root confinement, an in-memory index kept fresh by a watcher, ripgrep search,
- * and locked read-before-write with the additive check. There is no delete, rename or move here.
+ * and locked read-before-write with the additive check. There is no delete, rename or move here. The one write that
+ * replaces text is the owner's own edit from the app (saveOwner), and only over the exact text they opened.
  */
 
 // ---------------------------------------------------------------- note classes (3.1)
@@ -793,6 +794,52 @@ export class VaultService {
       if (this.git) commit = (await this.git.commitAgent([this.gitPath(path)], `notes-agent: transcript ${path}${d.run ? ` [${d.run}]` : ""}`)).sha;
       this.refresh();
       return { path, commit };
+    });
+  }
+
+  /**
+   * The owner edited a note in the app. Only an existing markdown note, and only if it is still the text the owner
+   * opened (`baseHash`, from read): anything that changed it since (Obsidian, the agent) wins and the save is refused,
+   * nothing is lost. Committed as the owner. Never reachable by the agent: no tool calls this.
+   */
+  saveOwner(input: { path: string; text: string; baseHash: string }): Promise<ReadResult & { commit: string | null; unchanged: boolean }> {
+    return this.exclusive(async () => {
+      const rel = this.normalize(input.path);
+      // A note the vault lists (never a hidden folder such as .obsidian, never a non-note file).
+      if (!/\.md$/i.test(rel) || !this.index.has(rel)) throw new VaultError("path", "Only the vault's markdown notes can be edited here.");
+      if (typeof input.text !== "string" || input.text.length > MAX_READ) throw new VaultError("input", "That note is too long to save from the app.");
+      const abs = this.abs(rel);
+      const old = this.readFresh(abs);
+      if (old === null) throw new VaultError("not_found", `No note at ${rel}. New notes are made in Obsidian.`);
+      const stale = () => new VaultError("race", `${rel} changed since you opened it (in Obsidian or by the agent). Nothing was saved: reload it and make your change again.`);
+      if (sha256(old) !== input.baseHash) throw stale();
+      // Keep the note's own line endings.
+      let next = input.text.replace(/\r\n?/g, "\n");
+      if (/\r\n/.test(old)) next = next.replace(/\n/g, "\r\n");
+      if (next === old) return { ...this.read({ path: rel }), commit: null, unchanged: true };
+      // An outside edit that is still uncommitted goes in first, as its own commit (2.3).
+      if (this.git) await this.git.commitExternal([this.gitPath(rel)]);
+      const tmp = join(dirname(abs), `.${randomBytes(6).toString("hex")}.hb-tmp`);
+      const fd = openSync(tmp, "wx");
+      try {
+        writeSync(fd, next);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      const now = this.readFresh(abs);
+      if (now === null || sha256(now) !== input.baseHash) {
+        unlinkSync(tmp); // our own temp file, never a note
+        throw stale();
+      }
+      renameSync(tmp, abs);
+      let commit: string | null = null;
+      try {
+        if (this.git) commit = await this.git.commitOwner([this.gitPath(rel)], `owner: edit ${rel} (from HomeBase)`);
+      } finally {
+        this.refresh();
+      }
+      return { ...this.read({ path: rel }), commit, unchanged: false };
     });
   }
 

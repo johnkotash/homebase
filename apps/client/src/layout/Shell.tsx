@@ -9,6 +9,9 @@ import { features } from "../platform";
 import { isOpen, useList, useMap, usePendingApprovals, useSync } from "../sync/hooks";
 import { breakpoint, color, radius, space, tint } from "../theme";
 
+/** The left rail's width on a wide window. */
+export const RAIL_WIDTH = 236;
+
 export function useLayout() {
   const { width, height } = useWindowDimensions();
   return { width, height, wide: width >= breakpoint.rail, split: width >= breakpoint.split };
@@ -145,7 +148,7 @@ export function TopInset() {
 const st = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   header: { flexDirection: "row", alignItems: "center", gap: space.xs, minHeight: 60, paddingVertical: space.sm },
-  rail: { width: 236, backgroundColor: color.surface, borderRightWidth: 1, borderRightColor: color.border, padding: space.md, paddingTop: space.lg },
+  rail: { width: RAIL_WIDTH, backgroundColor: color.surface, borderRightWidth: 1, borderRightColor: color.border, padding: space.md, paddingTop: space.lg },
   brand: { flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: space.sm, marginBottom: space.xl },
   mark: {
     width: 34, height: 34, borderRadius: 9, borderWidth: 3, borderColor: color.accent, alignItems: "center", justifyContent: "center",

@@ -1,112 +1,165 @@
 import { router, useLocalSearchParams } from "expo-router";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, KeyboardAvoidingView, Platform, StyleSheet, View } from "react-native";
-import { FILES_CAPABILITY, TERMINAL_CAPABILITY, isLiveRun, newId, type Approval, type Message, type MessageAttachment } from "@homebase/protocol";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { FILES_CAPABILITY, TERMINAL_CAPABILITY, newId, type MessageAttachment } from "@homebase/protocol";
 import { attachState } from "../../src/attachments";
-import { MessagePictures } from "../../src/components/Attachments";
 import { ApprovalCard } from "../../src/components/ApprovalCard";
 import { RunStatusChip } from "../../src/components/bits";
 import { Composer } from "../../src/components/Composer";
-import { GmailDraftCard } from "../../src/components/GmailCards";
-import { GeneratedImageCardView, ImageIssueCardView, ImagesSwitch, MakerMark } from "../../src/components/ImageCards";
-import { liveImageWork } from "../../src/images";
-import { AnswerMarkdown } from "../../src/components/NoteMarkdown";
-import { VaultCaptureCard } from "../../src/components/VaultCards";
+import { ImagesSwitch } from "../../src/components/ImageCards";
 import { ModeSwitch, ModeTag } from "../../src/components/ModeSwitch";
-import { ModelSwitch, SessionMarker } from "../../src/components/ModelPicker";
+import { ModelSwitch } from "../../src/components/ModelPicker";
 import { FoldersSwitch } from "../../src/components/Folders";
 import { Placeholder } from "../../src/components/lists";
 import { LeftOffBar, SessionList, SessionSheet } from "../../src/components/sessions";
 import { BrowserBar } from "../../src/components/BrowserPanel";
 import { Btn, Empty, Icon, IconBtn, T } from "../../src/components/ui";
-import { clock } from "../../src/format";
 import { Header, Split, useLayout } from "../../src/layout/Shell";
 import { MODE, agentModes, effectiveMode, modeWords } from "../../src/modes";
-import { useMap, useNow, useOne, useRunStream, useSetting, useSync } from "../../src/sync/hooks";
+import { useOne, useSetting, useSync } from "../../src/sync/hooks";
 import { mutate } from "../../src/sync/session";
 import { color, radius, space, tint } from "../../src/theme";
 import { startFolder } from "../../src/workspace/model";
 import { WorkspacePane, type WorkspacePaneHandle } from "../../src/workspace/WorkspacePane";
 import { speak, stopSpeaking } from "../../src/voice/tts";
-
-type Item =
-  | { kind: "message"; key: string; at: number; message: Message }
-  | { kind: "approval"; key: string; at: number; approval: Approval }
-  | { kind: "stream"; key: string; at: number; text: string }
-  | { kind: "working"; key: string; at: number };
-
-function Bubble({ m, pending }: { m: Message; pending: boolean }) {
-  // Where the model, the effort or the agent session changed: a quiet line, not an error.
-  if (m.card?.type === "session_marker") return <SessionMarker card={m.card} text={m.text} />;
-  if (m.role === "system") {
-    return <View style={st.system}><Icon name="alert-triangle" size={13} tone={color.danger} /><T v="small" tone={color.danger} style={{ flexShrink: 1 }}>{m.text}</T></View>;
-  }
-  if (m.card?.type === "vault_capture") return <View style={st.inlineApproval}><VaultCaptureCard card={m.card} /></View>;
-  // An image made in the session, by OpenAI or by Claude: its own card, with the maker at the top.
-  if (m.card?.type === "generated_image") return <View style={st.inlineApproval}><GeneratedImageCardView card={m.card} threadId={m.threadId} /></View>;
-  if (m.card?.type === "image_issue") return <View style={st.inlineApproval}><ImageIssueCardView card={m.card} /></View>;
-  if (m.card) return <View style={st.inlineApproval}><GmailDraftCard card={m.card} /></View>;
-  const mine = m.role === "user";
-  return (
-    <View style={[st.bubbleRow, mine && { justifyContent: "flex-end" }]}>
-      <View style={[st.bubble, mine ? st.mine : st.theirs, pending && { opacity: 0.6 }]}>
-        {/* Pictures the owner attached: thumbnails, tap for full size. Same on every device (bytes from the hub, by id). */}
-        {m.attachments?.length ? <MessagePictures items={m.attachments} /> : null}
-        {/* Agent replies are markdown: headings, bold, lists, code and tables render; wikilinks become chips that open the note. */}
-        {!mine ? <AnswerMarkdown text={m.text} /> : m.text.trim() ? <T selectable style={{ lineHeight: 22 }}>{m.text}</T> : null}
-        <View style={st.meta}>
-          {m.source === "voice" ? <Icon name="mic" size={11} tone={color.textMuted} /> : null}
-          <T v="small" muted style={{ fontSize: 11 }}>{pending ? "queued" : clock(m.createdAt)}</T>
-        </View>
-      </View>
-    </View>
-  );
-}
+import { findMatches, stepMatch } from "../../src/sessionFind";
+import { isMac, useShortcut } from "../../src/useShortcuts";
+import { SubagentPanel, SubagentSheet, SubagentStrip } from "../../src/components/Subagents";
+import { Bubble, StreamBubble, WorkingLine, useThreadItems, type ThreadItem as Item } from "../../src/components/ThreadParts";
 
 /** What the chat asks for: files or a terminal on an agent's machine, starting in a folder. */
 type WorkspaceAsk = { agentId: string; path: string | null; terminal: boolean };
 
-function Thread({ id, onWorkspace }: { id: string; onWorkspace: (ask: WorkspaceAsk) => void }) {
+function Thread({ id, onWorkspace, onSubagent, openSubagent }: {
+  id: string; onWorkspace: (ask: WorkspaceAsk) => void;
+  /** Wide window: a sub-agent opens in a panel beside the chat. Otherwise in a sheet. */
+  onSubagent?: (runId: string, subId: string) => void; openSubagent?: string | null;
+}) {
+  const [subSheet, setSubSheet] = useState<string | null>(null);
   const thread = useOne("threads", id);
   const agent = useSync((s) => (thread?.agentId ? s.entities.agents[thread.agentId] : undefined));
   const project = useSync((s) => (thread?.projectId ? s.entities.projects[thread.projectId] : undefined));
   const [organising, setOrganising] = useState(false);
-  const messages = useMap("messages");
-  const approvals = useMap("approvals");
-  const runs = useMap("runs");
   const serverMessages = useSync((s) => s.server.messages);
-  const now = useNow();
   const defaultReadBack = useSetting("voice.readBack", false);
   const [readBack, setReadBack] = useState<boolean | null>(null);
   const reading = readBack ?? defaultReadBack;
   const list = useRef<FlatList<Item>>(null);
 
-  const threadRuns = useMemo(() => Object.values(runs).filter((r) => r.threadId === id).sort((a, b) => a.createdAt - b.createdAt), [runs, id]);
-  const liveRun = threadRuns.filter((r) => isLiveRun(r.status)).at(-1);
-  const lastRun = threadRuns.at(-1);
-  const stream = useRunStream(liveRun?.id, !!liveRun);
-  // While OpenAI is making an image, the "working" line says so instead of naming the agent.
-  const imageWork = liveImageWork(useSync((s) => (liveRun ? s.runEvents[liveRun.id] : undefined)));
+  const { approvals, liveRun, lastRun, stream, imageWork, items, now } = useThreadItems(id);
 
-  const items = useMemo<Item[]>(() => {
-    const runIds = new Set(threadRuns.map((r) => r.id));
-    const out: Item[] = [];
-    for (const m of Object.values(messages)) if (m.threadId === id) out.push({ kind: "message", key: m.id, at: m.createdAt, message: m });
-    for (const a of Object.values(approvals)) if (runIds.has(a.runId)) out.push({ kind: "approval", key: a.id, at: a.requestedAt, approval: a });
-    out.sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1));
-    if (liveRun) {
-      if (stream) out.push({ kind: "stream", key: "stream", at: now, text: stream });
-      else if (liveRun.status !== "waiting_approval") out.push({ kind: "working", key: "working", at: now });
+  // Opening a session shows its latest message. The list draws long sessions in batches and the height keeps
+  // growing as it measures them, so it stays pinned to the bottom until the owner scrolls up; scrolling back
+  // down to the end pins it again. "Latest" jumps back from anywhere.
+  // Only the owner's own scrolling (wheel, touch, keys, the scrollbar) unpins it: the list moving by itself while
+  // it measures never does.
+  const pinned = useRef(true);
+  const userAt = useRef(0);
+  const markUser = useCallback(() => { userAt.current = Date.now(); }, []);
+  const [away, setAway] = useState(false);
+  const toLatest = useCallback((animated = false) => {
+    pinned.current = true;
+    setAway(false);
+    list.current?.scrollToEnd({ animated });
+  }, []);
+  const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    if (contentSize.height - (contentOffset.y + layoutMeasurement.height) < 80) {
+      pinned.current = true;
+      setAway(false);
+    } else if (Date.now() - userAt.current < 700) {
+      pinned.current = false;
+      setAway(true);
+    } else if (pinned.current) {
+      list.current?.scrollToEnd({ animated: false });
     }
-    return out;
-  }, [messages, approvals, threadRuns, id, liveRun, stream, now]);
+  }, []);
+  // The list reports a new height before it has taken it in itself, so its own scrollToEnd lands short:
+  // scroll to the height it reported, and once more on the next frame.
+  const followEnd = useCallback((_w?: number, h?: number) => {
+    if (!pinned.current) return;
+    if (typeof h === "number") list.current?.scrollToOffset({ offset: h, animated: false });
+    requestAnimationFrame(() => pinned.current && list.current?.scrollToEnd({ animated: false }));
+  }, []);
+  useEffect(() => {
+    // Desktop: the owner's own scrolling on the list.
+    if (Platform.OS !== "web") return;
+    const node = (list.current as any)?.getScrollableNode?.() as HTMLElement | undefined;
+    if (!node?.addEventListener) return;
+    const kinds = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    kinds.forEach((k) => node.addEventListener(k, markUser, { passive: true }));
+    return () => kinds.forEach((k) => node.removeEventListener(k, markUser));
+  }, [markUser, !!thread]); // eslint-disable-line react-hooks/exhaustive-deps
+  // While a long session opens, the list keeps drawing batches; keep it on the latest message until it settles.
+  // Counted from when the messages are there: on a cold start they arrive after the screen does.
+  const hasItems = items.length > 0;
+  useEffect(() => {
+    if (!hasItems) return;
+    let n = 0;
+    const t = setInterval(() => {
+      if (pinned.current) list.current?.scrollToEnd({ animated: false });
+      if (++n >= 25) clearInterval(t);
+    }, 120);
+    return () => clearInterval(t);
+  }, [hasItems]);
 
-  // Keep the newest item in view as messages, approvals and streamed text arrive.
+  // Keep the newest item in view as messages, approvals and streamed text arrive, unless the owner is reading further up.
   const tailKey = `${items.length}:${items.at(-1)?.key}:${stream.length}:${Object.values(approvals).filter((a) => a.status === "pending").length}`;
   useEffect(() => {
-    const timers = [60, 250, 600].map((ms) => setTimeout(() => list.current?.scrollToEnd({ animated: ms > 60 }), ms));
+    if (!pinned.current) return;
+    const timers = [60, 250, 600].map((ms) => setTimeout(() => pinned.current && list.current?.scrollToEnd({ animated: ms > 60 }), ms));
     return () => timers.forEach(clearTimeout);
   }, [tailKey]);
+
+  // Find in this session (Ctrl+F, or the search button). Enter: older match; Shift+Enter: newer; Esc closes.
+  const [finding, setFinding] = useState(false);
+  const [findText, setFindText] = useState("");
+  const query = useDeferredValue(findText).trim();
+  const findInput = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const [hitKey, setHitKey] = useState<string | null>(null);
+  const matches = useMemo(() => {
+    if (!finding || !query) return [];
+    return findMatches(items.flatMap((i) => (i.kind === "message" ? [{ key: i.key, text: i.message.text }]
+      : i.kind === "approval" ? [{ key: i.key, text: `${i.approval.title} ${i.approval.summary ?? ""}` }] : [])), query);
+  }, [items, query, finding]);
+  const matchSet = useMemo(() => new Set(matches), [matches]);
+  const hitAt = hitKey ? matches.indexOf(hitKey) : -1;
+  // A new search starts at the newest match.
+  useEffect(() => setHitKey(matches.at(-1) ?? null), [query]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (hitKey === null && matches.length) setHitKey(matches.at(-1)!);
+  }, [matches, hitKey]);
+  const scrollToKey = useCallback((key: string) => {
+    const index = items.findIndex((i) => i.key === key);
+    if (index < 0) return;
+    pinned.current = false;
+    setAway(true);
+    list.current?.scrollToIndex({ index, viewPosition: 0.3, animated: true });
+  }, [items]);
+  useEffect(() => {
+    if (finding && hitKey) scrollToKey(hitKey);
+  }, [hitKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stepFind = (dir: "older" | "newer") => {
+    const next = stepMatch(matches.length, hitAt, dir);
+    if (next < 0) return;
+    if (matches[next] === hitKey) scrollToKey(hitKey);
+    else setHitKey(matches[next]);
+  };
+  const openFind = useCallback(() => {
+    // Keys typed before the find box takes focus must not land in the message box.
+    if (Platform.OS === "web" && typeof document !== "undefined") (document.activeElement as HTMLElement | null)?.blur?.();
+    setFinding(true);
+    setTimeout(() => {
+      findInput.current?.focus();
+      (findInput.current as any)?.select?.();
+    }, 30);
+  }, []);
+  const closeFind = () => {
+    setFinding(false);
+    setFindText("");
+    setHitKey(null);
+  };
+  useShortcut("find", openFind, { priority: 10 });
 
   // Read-back of new assistant messages. (Marking the session read is done once for the whole app, in notifications/Attention.tsx.)
   const lastSpoken = useRef<string | null>(null);
@@ -126,8 +179,12 @@ function Thread({ id, onWorkspace }: { id: string; onWorkspace: (ask: WorkspaceA
 
   if (!thread) return <Placeholder icon="message-square" title="Session not found" />;
 
-  const send = (text: string, source: "text" | "voice", attachments?: MessageAttachment[]) =>
-    void mutate("message.send", { threadId: id, messageId: newId("msg"), text, source, ...(attachments?.length ? { attachments } : {}) });
+  const send = (text: string, source: "text" | "voice", attachments?: MessageAttachment[], now?: boolean) => {
+    // What you just sent, and the reply to it, come into view even if you were reading further up.
+    toLatest(true);
+    // While the agent works the message goes into its run: at its next step, or at once with "Interrupt and send now".
+    void mutate("message.send", { threadId: id, messageId: newId("msg"), text, source, ...(attachments?.length ? { attachments } : {}), ...(now ? { delivery: "now" as const } : {}) });
+  };
   // Pictures: any agent that says it can look at them, and a thread with no agent (the owner's own notes).
   const pictures = attachState(agent, !!thread.agentId);
   // The mode the next run starts in. A live run shows the mode it is actually in.
@@ -151,7 +208,9 @@ function Thread({ id, onWorkspace }: { id: string; onWorkspace: (ask: WorkspaceA
           back="/chats"
           right={
             <>
-              {hostFiles ? <IconBtn icon="code" label={`Files and editor on ${agent!.name}'s machine${workFolder ? `, in ${workFolder}` : ""}`} testID="open-files" onPress={() => openWorkspace(false)} /> : null}
+              <IconBtn icon="search" label={`Find in this session (${isMac ? "Cmd" : "Ctrl"}+F)`} active={finding} testID="find-in-session"
+                onPress={() => (finding ? closeFind() : openFind())} />
+              {hostFiles ?<IconBtn icon="code" label={`Files and editor on ${agent!.name}'s machine${workFolder ? `, in ${workFolder}` : ""}`} testID="open-files" onPress={() => openWorkspace(false)} /> : null}
               {hostTerminal ? <IconBtn icon="terminal" label="Terminal on the agent's machine" testID="open-terminal" onPress={() => openWorkspace(true)} /> : null}
               {/* One button for everything that organises the session: project, name, note, pin, archive. */}
               <IconBtn icon="folder" label={project ? `In ${project.name}. File, rename, pin or add a note` : "Unsorted. File, rename, pin or add a note"} active={!!project}
@@ -175,38 +234,84 @@ function Thread({ id, onWorkspace }: { id: string; onWorkspace: (ask: WorkspaceA
         <LeftOffBar thread={thread} agent={agent} live={!!liveRun} now={now} onEdit={() => setOrganising(true)} />
         {/* The agent's browser, live: only for an agent whose connector runs one. Opens to the picture and the take-over buttons. */}
         <BrowserBar agent={agent} liveRun={liveRun} threadId={id} />
+        {/* Sub-agents the agent started in this session's latest run: how many, what each is doing, its own timeline on a tap. */}
+        {shownRun ? (
+          <SubagentStrip run={shownRun} openId={onSubagent ? openSubagent : subSheet}
+            onOpen={(subId) => (onSubagent ? onSubagent(shownRun.id, subId) : setSubSheet(subId))} />
+        ) : null}
+        {finding ? (
+          <View style={st.findBar} testID="find-bar">
+            <Icon name="search" size={15} tone={color.textMuted} />
+            <TextInput ref={findInput} value={findText} onChangeText={setFindText} placeholder="Find in this session" placeholderTextColor={color.textMuted}
+              style={st.findInput} autoCapitalize="none" autoCorrect={false} accessibilityLabel="Find in this session" testID="find-input"
+              blurOnSubmit={false} returnKeyType="search"
+              onSubmitEditing={() => { if (Platform.OS !== "web") stepFind("older"); }}
+              onKeyPress={(e: any) => {
+                const k = e.nativeEvent?.key;
+                if (k === "Enter") { e.preventDefault?.(); stepFind(e.nativeEvent?.shiftKey ? "newer" : "older"); }
+                else if (k === "Escape") { e.preventDefault?.(); closeFind(); }
+              }} />
+            <T v="small" muted style={{ fontSize: 12 }} testID="find-count">{query ? (matches.length ? `${hitAt + 1} of ${matches.length}` : "No matches") : ""}</T>
+            <IconBtn icon="chevron-up" label="Older match" size={17} onPress={() => stepFind("older")} />
+            <IconBtn icon="chevron-down" label="Newer match" size={17} onPress={() => stepFind("newer")} />
+            <IconBtn icon="x" label="Close find" size={17} onPress={closeFind} />
+          </View>
+        ) : null}
       </View>
       <SessionSheet threadId={organising ? id : null} onClose={() => setOrganising(false)} />
+      {shownRun && !onSubagent ? <SubagentSheet run={shownRun} id={subSheet} onClose={() => setSubSheet(null)} /> : null}
+      <View style={{ flex: 1 }}>
       <FlatList
         ref={list}
         data={items}
         keyExtractor={(i) => i.key}
         style={{ flex: 1 }}
         contentContainerStyle={st.listContent}
-        onLayout={() => list.current?.scrollToEnd({ animated: false })}
+        onLayout={() => followEnd()}
+        onContentSizeChange={followEnd}
+        onScroll={onScroll}
+        onScrollBeginDrag={markUser}
+        scrollEventThrottle={32}
+        // Long sessions: draw more per batch so the jump to the end settles fast.
+        initialNumToRender={20}
+        maxToRenderPerBatch={20}
+        windowSize={15}
+        onScrollToIndexFailed={({ index, averageItemLength }) => {
+          list.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
+          setTimeout(() => list.current?.scrollToIndex({ index, viewPosition: 0.3, animated: true }), 150);
+        }}
         ListEmptyComponent={
           <Empty icon={agent ? "cpu" : "edit-3"} title={agent ? `Ask ${agent.name} to do something` : "A thread for your own notes"}
             body={agent ? (agent.vault || agent.key === "notes" ? "Dictate or type something for today's note, or ask a question about your notes. Answers cite the notes they came from." : agent.kind === "claude" ? (mode ? `${MODE[mode].label} mode: ${modeWords(mode, agent).short} Change it with the switch above the message box.` : "Ask for something in its working directory. File edits and shell commands wait for your approval.") : "Try “deploy the staging fix” to see an approval, or ask a question with a “?”.") : "Messages here sync to every device. No agent is listening."} />
         }
         renderItem={({ item }) => {
-          if (item.kind === "message") return <Bubble m={item.message} pending={!serverMessages[item.message.id]} />;
-          if (item.kind === "approval") return <View style={st.inlineApproval}><ApprovalCard approval={item.approval} now={now} /></View>;
-          if (item.kind === "stream") {
+          // Find: every match is outlined, the one Find is on more strongly.
+          if (matchSet.has(item.key)) {
+            const current = item.key === hitKey;
             return (
-              <View style={st.bubbleRow}>
-                <View style={[st.bubble, st.theirs, { borderColor: tint(color.accent, 0.5) }]}>
-                  <AnswerMarkdown text={item.text} streaming />
-                  <T tone={color.accent} style={{ lineHeight: 18 }}>▍</T>
-                </View>
+              <View style={[st.hit, current && st.hitCurrent]} testID={current ? "find-current" : undefined}>
+                {item.kind === "message" ? <Bubble m={item.message} pending={!serverMessages[item.message.id]} query={query} current={current} />
+                  : item.kind === "approval" ? <View style={st.inlineApproval}><ApprovalCard approval={item.approval} now={now} /></View> : null}
               </View>
             );
           }
-          if (imageWork) return <View style={st.working} testID="image-working"><MakerMark maker={imageWork.maker} small /><T v="small" tone={color.accent}>{imageWork.text}…</T></View>;
-          return <View style={st.working}><View style={st.dot} /><T v="small" tone={color.accent}>{agent?.name ?? "Agent"} is working…</T></View>;
+          if (item.kind === "message") return <Bubble m={item.message} pending={!serverMessages[item.message.id]} />;
+          if (item.kind === "approval") return <View style={st.inlineApproval}><ApprovalCard approval={item.approval} now={now} /></View>;
+          if (item.kind === "stream") return <StreamBubble text={item.text} />;
+          return <WorkingLine name={agent?.name} imageWork={imageWork} />;
         }}
       />
+      {away && items.length ? (
+        <Pressable onPress={() => toLatest(true)} style={({ hovered }: any) => [st.latest, hovered && { backgroundColor: color.surface3 }]}
+          accessibilityRole="button" accessibilityLabel="Jump to the latest message" testID="jump-latest">
+          <Icon name="arrow-down" size={15} tone={color.text} />
+          <T v="small" tone={color.text}>Latest</T>
+        </Pressable>
+      ) : null}
+      </View>
       <Composer
         onSend={send}
+        working={!!liveRun && !!agent}
         placeholder={agent ? `Message ${agent.name}` : "Write a message"}
         attach={{ refusal: pictures.refusal }}
         accessory={agent ? (
@@ -243,6 +348,12 @@ export default function ThreadScreen() {
   const [expanded, setExpanded] = useState(false);
   const pane = useRef<WorkspacePaneHandle>(null);
   const docked = !!dock && wide;
+  // A sub-agent opened from the strip: a panel beside the chat (it covers the workspace panel while open, which stays mounted).
+  const [sub, setSub] = useState<{ runId: string; id: string } | null>(null);
+  const subRun = useOne("runs", sub?.runId);
+  const showSub = wide && !!sub && !!subRun;
+  useEffect(() => setSub(null), [id]);
+  const openSub = useCallback((runId: string, subId: string) => setSub((cur) => (cur?.id === subId ? null : { runId, id: subId })), []);
 
   const openWorkspace = useCallback((ask: WorkspaceAsk) => {
     if (!wide || Platform.OS !== "web") {
@@ -267,16 +378,21 @@ export default function ThreadScreen() {
   return (
     <Split
       show="detail"
-      hideList={docked}
+      hideList={docked || showSub}
       list={<SessionList selectedId={id} />}
       detail={
         <View style={{ flex: 1, flexDirection: "row", minWidth: 0 }}>
           {/* The chat stays mounted while the workspace has the whole window, so nothing typed is lost. */}
-          <View style={[{ flex: 1, minWidth: 0 }, docked && { minWidth: 340 }, docked && expanded && { display: "none" }]}>
-            <Thread id={id} key={id} onWorkspace={openWorkspace} />
+          <View style={[{ flex: 1, minWidth: 0 }, (docked || showSub) && { minWidth: 340 }, docked && expanded && !showSub && { display: "none" }]}>
+            <Thread id={id} key={id} onWorkspace={openWorkspace} onSubagent={wide ? openSub : undefined} openSubagent={sub?.id ?? null} />
           </View>
+          {showSub ? (
+            <View style={{ flex: 1, minWidth: 0, maxWidth: 640, borderLeftWidth: 1, borderLeftColor: color.border }}>
+              <SubagentPanel run={subRun!} id={sub!.id} onClose={() => setSub(null)} />
+            </View>
+          ) : null}
           {docked ? (
-            <View style={{ flex: expanded ? 1 : 1.35, minWidth: 0, borderLeftWidth: 1, borderLeftColor: color.border }} testID="workspace-dock">
+            <View style={[{ flex: expanded ? 1 : 1.35, minWidth: 0, borderLeftWidth: 1, borderLeftColor: color.border }, showSub && { display: "none" }]} testID="workspace-dock">
               <WorkspacePane ref={pane} key={dock!.agentId} agentId={dock!.agentId} path={dock!.path} terminal={dock!.terminal}
                 onClose={closeDock} docked expanded={expanded} onExpand={toggleExpand} />
             </View>
@@ -293,13 +409,13 @@ const st = StyleSheet.create({
   accessory: { flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.sm, rowGap: 6 },
   accessoryHint: { flexGrow: 1, flexShrink: 1, flexBasis: 200, minWidth: 0 },
   listContent: { padding: space.lg, gap: space.sm, flexGrow: 1, width: "100%", maxWidth: 860, alignSelf: "center" },
-  bubbleRow: { flexDirection: "row" },
-  bubble: { maxWidth: "86%", borderRadius: radius.lg, paddingHorizontal: space.lg, paddingVertical: space.md, borderWidth: 1, gap: 4 },
-  mine: { backgroundColor: tint(color.accent, 0.13), borderColor: tint(color.accent, 0.28), borderBottomRightRadius: 6 },
-  theirs: { backgroundColor: color.surface, borderColor: color.border, borderBottomLeftRadius: 6 },
-  meta: { flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-end" },
-  system: { flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "center", paddingHorizontal: space.md, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: tint(color.danger, 0.1), maxWidth: "92%" },
   inlineApproval: { marginVertical: space.xs, maxWidth: 560, width: "100%" },
-  working: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 },
-  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: color.accent },
+  findBar: { flexDirection: "row", alignItems: "center", gap: space.xs, paddingLeft: space.md, marginBottom: space.sm, borderWidth: 1, borderColor: color.border, borderRadius: radius.md, backgroundColor: color.surface },
+  findInput: { flex: 1, minWidth: 0, color: color.text, fontSize: 15, height: 40, outlineStyle: "none" } as any,
+  hit: { borderRadius: radius.lg + 3, borderWidth: 1, borderColor: tint(color.accent, 0.3), padding: 2 },
+  hitCurrent: { borderWidth: 2, borderColor: color.accent },
+  latest: {
+    position: "absolute", bottom: space.md, right: space.lg, flexDirection: "row", alignItems: "center", gap: 6,
+    paddingHorizontal: space.md, height: 34, borderRadius: radius.pill, backgroundColor: color.surface2, borderWidth: 1, borderColor: color.border,
+  },
 });

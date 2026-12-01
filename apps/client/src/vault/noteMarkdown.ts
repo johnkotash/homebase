@@ -21,7 +21,8 @@ export type NoteBlock =
   | { t: "h"; level: number; text: string; line: number }
   | { t: "p"; text: string; line: number }
   | { t: "li"; ordered: boolean; marker: string; depth: number; text: string; line: number }
-  | { t: "code"; text: string; line: number }
+  /** `lang`: the word after the opening fence (```mermaid), lower case; empty when there is none. */
+  | { t: "code"; text: string; line: number; lang: string }
   | { t: "quote"; text: string; line: number; tone?: Tone; title?: string }
   | { t: "hr"; line: number }
   | { t: "table"; head: string[]; rows: string[][]; line: number };
@@ -67,12 +68,12 @@ export function parseNote(src: string, opts: ParseOptions = {}): ParsedNote {
   for (; i < lines.length; i++) {
     const line = lines[i];
     const n = i + 1;
-    const fence = /^\s*(```|~~~)/.exec(line);
+    const fence = /^\s*(```|~~~)\s*([\w+#.-]*)/.exec(line);
     if (fence) {
       flush();
       const body: string[] = [];
       for (i++; i < lines.length && !lines[i].trimStart().startsWith(fence[1]); i++) body.push(lines[i]);
-      out.push({ t: "code", text: body.join("\n"), line: n });
+      out.push({ t: "code", text: body.join("\n"), line: n, lang: (fence[2] ?? "").toLowerCase() });
       continue;
     }
     if (!line.trim()) {

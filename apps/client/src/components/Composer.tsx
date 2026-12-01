@@ -13,6 +13,9 @@ import { useDictation } from "../voice/useDictation";
 import { dictationShortcutLabel, useDictationShortcut } from "../voice/useDictationShortcut";
 import { MicButton } from "./MicButton";
 import { Icon, IconBtn, T } from "./ui";
+import { isMac } from "../useShortcuts";
+
+const modKey = isMac ? "⌘" : "Ctrl";
 
 /**
  * Text composer with push-to-talk. While the mic is held the partial transcript appears live in the
@@ -22,8 +25,9 @@ import { Icon, IconBtn, T } from "./ui";
  * press again to stop and review, or hold it down while talking. Enter stops and sends, Esc cancels and
  * puts the field back. The rules are in voice/dictationShortcut.ts.
  */
-export function Composer({ onSend, placeholder = "Message", hint, disabled, accessory, attach }: {
-  onSend: (text: string, source: "text" | "voice", attachments?: MessageAttachment[]) => void; placeholder?: string; hint?: string; disabled?: boolean;
+export function Composer({ onSend, placeholder = "Message", hint, disabled, accessory, attach, working }: {
+  /** `now`: the owner chose to interrupt the working agent with this message (only offered while `working`). */
+  onSend: (text: string, source: "text" | "voice", attachments?: MessageAttachment[], now?: boolean) => void; placeholder?: string; hint?: string; disabled?: boolean;
   /** A small control shown above the field, on the left (the chat's permission-mode switch). */
   accessory?: React.ReactNode;
   /**
@@ -31,6 +35,11 @@ export function Composer({ onSend, placeholder = "Message", hint, disabled, acce
    * look at pictures, and trying says so instead of dropping them.
    */
   attach?: { refusal: string | null };
+  /**
+   * The agent is working. A message still sends: it goes in at the agent's next step. A second button (and
+   * Ctrl+Enter) sends it now, interrupting the step in progress.
+   */
+  working?: boolean;
 }) {
   const insets = useSafeAreaInsets();
   const [text, setText] = useState("");
@@ -43,17 +52,21 @@ export function Composer({ onSend, placeholder = "Message", hint, disabled, acce
   const pics = useDraftPictures(!!attach && !attach.refusal);
   // Send was pressed while pictures were still uploading: it goes as soon as they are up.
   const [queued, setQueued] = useState<"text" | "voice" | null>(null);
+  const queuedNow = useRef(false); // the queued send was "Send now"
   const [dragging, setDragging] = useState(false);
 
-  const send = (value = text, source: "text" | "voice" = fromVoice ? "voice" : "text") => {
+  const send = (value = text, source: "text" | "voice" = fromVoice ? "voice" : "text", now = false) => {
     const v = value.trim();
     const s = sendState(v, pics.drafts);
     if (!s.hasContent || disabled) return;
     if (s.failed) return void showToast("Remove the images that failed", "They could not be attached. Remove them (x) to send the rest.", "error");
     if (s.problem) return void showToast("Too many images", s.problem, "error");
-    if (s.waiting) return void setQueued(source);
+    if (s.waiting) {
+      queuedNow.current = now;
+      return void setQueued(source);
+    }
     setQueued(null);
-    onSend(v, source, s.ready.length ? s.ready : undefined);
+    onSend(v, source, s.ready.length ? s.ready : undefined, working ? now : undefined);
     setText("");
     draft.current = beginDraft("");
     setFromVoice(false);
@@ -66,7 +79,7 @@ export function Composer({ onSend, placeholder = "Message", hint, disabled, acce
   useEffect(() => {
     if (!queued || waiting) return;
     if (failedCount) return void setQueued(null); // the line under the box says why it did not go
-    sendRef.current(undefined, queued);
+    sendRef.current(undefined, queued, queuedNow.current);
   }, [queued, waiting, failedCount]);
 
   // Desktop and browser: Ctrl+V of a screenshot attaches it; text paste is untouched. Images dropped anywhere on the chat attach too.
@@ -177,6 +190,8 @@ export function Composer({ onSend, placeholder = "Message", hint, disabled, acce
         <View style={st.status}><Icon name="mic-off" size={13} tone={color.textMuted} /><T v="small" muted>Speech recognition unavailable on this device. Typing still works.</T></View>
       ) : d.errorText ? (
         <View style={st.status}><Icon name="alert-circle" size={13} tone={color.warn} /><T v="small" tone={color.warn}>{d.errorText}</T></View>
+      ) : working && keyboard && canSend ? (
+        <View style={st.status} testID="composer-working"><Icon name="corner-down-right" size={13} tone={color.textMuted} /><T v="small" muted>Enter: in at the agent's next step · {modKey}+Enter: interrupt now</T></View>
       ) : hint && !accessory ? (
         <View style={st.status}><T v="small" muted>{hint}</T></View>
       ) : null}
@@ -210,22 +225,27 @@ export function Composer({ onSend, placeholder = "Message", hint, disabled, acce
             accessibilityLabel={placeholder}
             style={st.input}
             onKeyPress={(e: any) => {
-              // Desktop: Enter sends, Shift+Enter makes a new line.
+              // Desktop: Enter sends, Shift+Enter makes a new line. While the agent works, Ctrl+Enter sends now (interrupts).
               if (Platform.OS === "web" && e.nativeEvent.key === "Enter" && !e.nativeEvent.shiftKey) {
                 e.preventDefault();
+                const now = !!working && !!(e.nativeEvent.ctrlKey || e.nativeEvent.metaKey);
                 if (d.listening || d.finishing) {
                   // Stop and send in one step: wait for the last words, then send what is in the box.
                   enterSends.current = true;
                   void d.stop().then(() => {
                     if (!enterSends.current) return;
                     enterSends.current = false;
-                    send(draft.current.base, "voice");
+                    send(draft.current.base, "voice", now);
                   });
-                } else send();
+                } else send(undefined, undefined, now);
               }
             }}
           />
-          <IconBtn icon="arrow-up" label={queued ? "Sending when the images are uploaded" : "Send"} onPress={() => send()} tone={canSend ? color.accentInk : color.textMuted}
+          {working && canSend ? (
+            <IconBtn icon="zap" label="Interrupt and send now" onPress={() => send(undefined, undefined, true)} tone={color.text}
+              style={[st.send, st.now]} testID="composer-send-now" />
+          ) : null}
+          <IconBtn icon="arrow-up" label={queued ? "Sending when the images are uploaded" : working ? "Send at the agent's next step" : "Send"} onPress={() => send()} tone={canSend ? color.accentInk : color.textMuted}
             style={[st.send, canSend ? { backgroundColor: color.accent } : null, queued ? { opacity: 0.6 } : null]} testID="composer-send" />
         </View>
         {d.availability !== "hidden" ? (
@@ -249,4 +269,5 @@ const st = StyleSheet.create({
   fieldClip: { paddingLeft: 6, gap: 2 },
   input: { flex: 1, color: color.text, fontSize: 16, lineHeight: 22, maxHeight: 140, paddingVertical: 18, outlineStyle: "none" } as any,
   send: { width: 44, height: 44, borderRadius: 22, backgroundColor: color.surface3, marginBottom: 7 },
+  now: { borderWidth: 1, borderColor: color.borderStrong, marginRight: 4 },
 });

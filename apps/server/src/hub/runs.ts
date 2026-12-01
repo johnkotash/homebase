@@ -327,8 +327,9 @@ export function onRunEvent(hub: WorkspaceHub, peer: Peer, f: RunEventFrame) {
       }
       tx.audit("image.failed", "run", run.id, { runId: run.id, maker: c.maker, reason: c.reason, title: c.title, message: c.message.slice(0, 500) });
     }
-    // Each completed assistant text is also a chat message in the run's thread.
-    if (f.kind === "text" && run.threadId && typeof f.data.text === "string" && f.data.text.trim()) {
+    // Each completed assistant text is also a chat message in the run's thread. A sub-agent's text (tagged with
+    // the Agent call that started it) stays on the run: the session shows it under that sub-agent.
+    if (f.kind === "text" && run.threadId && typeof f.data.text === "string" && f.data.text.trim() && !f.data.parentToolUseId) {
       tx.upsert("messages", {
         id: newId("msg"), threadId: run.threadId, role: "assistant", text: f.data.text, source: "agent", runId: run.id,
         authorDeviceId: null, createdAt: f.at,

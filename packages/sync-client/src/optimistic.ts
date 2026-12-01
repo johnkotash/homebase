@@ -211,6 +211,27 @@ const REDUCERS: { [N in MutationName]?: Reducer<N> } = {
     if (a.snoozeUntil !== undefined && next.status === "snoozed") next.snoozeUntil = a.snoozeUntil;
     d.set("inbox_items", next);
   },
+  "inbox.bulk": (d, a, { at }) => {
+    // The same moves the hub makes (apps/server/src/hub/inbox.ts); items already there are left alone.
+    // `inbox.undo` has no prediction: only the hub knows what each item was before, so it shows when the hub answers.
+    for (const id of a.itemIds) {
+      const cur = d.get("inbox_items", id);
+      if (!cur) continue;
+      const closed = cur.status === "done" || cur.status === "responded";
+      const act = a.action;
+      if (act.kind === "priority") {
+        if (cur.priority !== act.priority) d.patch("inbox_items", id, { priority: act.priority, updatedAt: at });
+      } else if (act.kind === "done") {
+        if (closed) continue;
+        const slaState = cur.slaState === "running" || cur.slaState === "warning" ? (cur.slaDueAt != null && at > cur.slaDueAt ? "breached" : "met") : cur.slaState;
+        d.patch("inbox_items", id, { status: "done", respondedAt: cur.respondedAt ?? at, slaState, snoozeUntil: null, updatedAt: at });
+      } else if (act.kind === "reopen") {
+        if (closed || cur.status === "snoozed") d.patch("inbox_items", id, { status: "triaged", snoozeUntil: null, ...(closed ? { respondedAt: null } : {}), updatedAt: at });
+      } else {
+        d.patch("inbox_items", id, { status: "snoozed", snoozeUntil: act.until, ...(closed ? { respondedAt: null } : {}), updatedAt: at });
+      }
+    }
+  },
   "inbox.capture": (d, a, { at }) => {
     if (d.get("inbox_items", a.itemId)) return;
     d.set("inbox_items", {

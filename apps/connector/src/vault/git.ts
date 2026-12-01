@@ -281,6 +281,29 @@ export class VaultGit {
     });
   }
 
+  /** One commit of the owner's own edit, made in the app (never inspected or suspended: the owner may remove lines). */
+  commitOwner(paths: string[], message: string): Promise<string> {
+    return this.serial(() => this.commit(paths, message, "owner"));
+  }
+
+  /**
+   * The owner's Sync button: commit every pending change now (as the owner, no settle time), fetch, fast-forward when
+   * strictly behind with a clean tree, and push. Never merges and never forces: a remote that moved on stays diverged
+   * and is reported, exactly as at start.
+   */
+  async syncNow(): Promise<{ committed: number; pushed: boolean; status: GitStatus }> {
+    const committed = await this.serial(async () => {
+      const paths = (await this.dirty()).filter((p) => !SWEEP_IGNORE.some((re) => re.test(p)));
+      if (!paths.length) return 0;
+      await this.commit(paths, `owner: sync from HomeBase (${paths.length} file${paths.length === 1 ? "" : "s"})`, "owner");
+      return paths.length;
+    });
+    if (this.st.hasRemote) await this.serial(() => this.divergenceCheck());
+    const pushed = this.st.hasRemote && !this.st.diverged ? await this.push() : false;
+    this.o.onChange?.();
+    return { committed, pushed, status: this.status };
+  }
+
   /** What a commit removed, read from git. */
   async inspect(sha: string): Promise<CommitInfo> {
     const num = await this.git(["show", "--numstat", "--format=", "--no-renames", sha]);

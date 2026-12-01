@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_inbox_status ON inbox_items(status, priority, sla_due_at);
+CREATE INDEX IF NOT EXISTS idx_audit_subject ON audit_log(subject_id, action);
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, requested_at);
 CREATE INDEX IF NOT EXISTS idx_changes_seq ON changes(seq);

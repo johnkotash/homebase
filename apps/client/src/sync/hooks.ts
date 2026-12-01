@@ -64,10 +64,15 @@ export function useRunStream(runId: string | undefined, live: boolean): string {
   return useSync((s) => (runId ? s.streams[runId] ?? "" : ""));
 }
 
-/** Persisted events over REST, merged with events that arrive live on the run topic. */
-export function useRunEvents(runId: string | undefined, status: string | undefined): { events: RunEvent[]; loading: boolean } {
+/**
+ * Persisted events over REST, merged with events that arrive live on the run topic. `refetchEach: false`
+ * fetches once per status instead of after every event (the session's sub-agent strip, which is on screen
+ * for every open session and relies on the live topic in between).
+ */
+export function useRunEvents(runId: string | undefined, status: string | undefined, opts: { refetchEach?: boolean } = {}): { events: RunEvent[]; loading: boolean } {
   const live = useSync((s) => (runId ? s.runEvents[runId] : undefined));
-  const lastIdx = useSync((s) => (runId ? s.entities.runs[runId]?.lastEventIdx : undefined));
+  const lastIdxNow = useSync((s) => (runId ? s.entities.runs[runId]?.lastEventIdx : undefined));
+  const lastIdx = opts.refetchEach === false ? null : lastIdxNow;
   const [fetched, setFetched] = useState<RunEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const isLive = status ? isLiveRun(status as any) : false;

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ENTITY_NAMES, newId, type EntityName } from "@homebase/protocol";
 import { assertValid, connectConnector, connectDevice, makeHub, mid, pairDevice, peer } from "./helpers";
 import { simulate } from "../src/ingest/simulator";
+import { SET_ASIDE_MESSAGE } from "../src/hub/approvals";
 
 const dev = (p: { id: string }) => ({ id: p.id, canApprove: true });
 
@@ -302,6 +303,20 @@ describe("approval state machine", () => {
     expect(b.runStatus()).toBe("offline");
   });
 
+  it("a message sent instead of deciding sets the approval aside: declined on the connector, after the message", () => {
+    const s = setup("high");
+    const ack = s.hub.mutate({ id: s.device.id, canApprove: false }, mid(), "run.input", { runId: s.runId, text: "Use the staging env instead" });
+    expect(ack.ok).toBe(true); // declining needs no approve right and no confirmation
+    expect(s.status()).toBe("cancelled");
+    const cmds = s.con.of("cmd").filter((c) => c.name === "run.input" || c.name === "approval.decision");
+    expect(cmds.map((c) => c.name)).toEqual(["run.input", "approval.decision"]); // the connector holds the message before the step ends
+    expect(cmds[0]).toMatchObject({ runId: s.runId, text: "Use the staging env instead", delivery: "next" });
+    expect(cmds[1]).toMatchObject({ approvalId: s.approvalId, decision: "deny", message: SET_ASIDE_MESSAGE, remember: false });
+    const audit = s.store.all<{ action: string }>("SELECT action FROM audit_log WHERE subject_id = ? ORDER BY at, id", s.approvalId);
+    expect(audit.map((a) => a.action)).toEqual(["approval.request", "approval.set_aside"]);
+    expect(s.hub.mutate(dev(s.device), mid(), "approval.decide", { approvalId: s.approvalId, decision: "approve", biometricAt: s.clock.now })).toMatchObject({ ok: false, error: { code: "conflict" } });
+  });
+
   it("a replayed approval.request does not reopen or duplicate", () => {
     const s = setup("medium");
     s.hub.mutate(dev(s.device), mid(), "approval.decide", { approvalId: s.approvalId, decision: "deny" });
@@ -325,7 +340,10 @@ describe("runs and connector routing", () => {
     hub.onFrame(con, { t: "run.status", runId: start.run.id, status: "running", at: hub.now() });
     hub.mutate(dev(d), mid(), "message.send", { threadId, messageId: newId("msg"), text: "second", source: "voice" });
     expect(con.of("cmd").filter((c) => c.name === "run.start")).toHaveLength(1);
-    expect(con.of("cmd").find((c) => c.name === "run.input")).toMatchObject({ runId: start.run.id, text: "second" });
+    expect(con.of("cmd").find((c) => c.name === "run.input")).toMatchObject({ runId: start.run.id, text: "second", delivery: "next" });
+    // "Interrupt and send now" from the app.
+    hub.mutate(dev(d), mid(), "message.send", { threadId, messageId: newId("msg"), text: "stop", source: "text", delivery: "now" });
+    expect(con.of("cmd").filter((c) => c.name === "run.input").at(-1)).toMatchObject({ text: "stop", delivery: "now" });
   });
 
   it("re-sends unacknowledged commands when the connector reconnects", () => {
@@ -371,6 +389,10 @@ describe("runs and connector routing", () => {
     const msgs = store.all<{ role: string; text: string }>("SELECT role, text FROM messages WHERE thread_id = ? ORDER BY created_at, id", threadId);
     expect(msgs).toEqual([{ role: "user", text: "go" }, { role: "assistant", text: "Working on: go" }]);
     expect(watcher.of("ephemeral")).toHaveLength(2);
+    // A sub-agent's text is kept on the run (the session shows it under the sub-agent), never as a chat message.
+    hub.onFrame(con, { t: "run.event", runId, idx: 2, at: hub.now(), kind: "text", persist: true, data: { text: "Inner notes", parentToolUseId: "toolu_p" } });
+    expect(store.all("SELECT idx FROM run_events WHERE run_id = ?", runId)).toHaveLength(2);
+    expect(store.all("SELECT text FROM messages WHERE thread_id = ? AND text = 'Inner notes'", threadId)).toHaveLength(0);
   });
 
   it("ignores run frames from a connector that does not own the run", () => {

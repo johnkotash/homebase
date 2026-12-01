@@ -1,44 +1,63 @@
 import React from "react";
 import { Linking, ScrollView, StyleSheet, Text, View } from "react-native";
-import { color, font, radius, space, tint, toneColor, toneLabel } from "../theme";
+import { color, findMark, font, radius, space, tint, toneColor, toneLabel } from "../theme";
+import { markParts } from "../sessionFind";
 import { parseNote, parseNoteInline, type NoteBlock, type NoteSpan, type ParseOptions } from "../vault/noteMarkdown";
 import { openLink } from "../vault/vault";
+import { MermaidDiagram } from "./MermaidDiagram";
 import { T } from "./ui";
+
+/** Find in a session: the words to mark in this text, and whether this is the match Find is on. */
+export interface FindMark {
+  query: string;
+  current?: boolean;
+}
+
+/** The text with the Find words marked (yellow; orange in the current match). Without a query, the text as it is. */
+export function Marked({ text, find }: { text: string; find?: FindMark | null }) {
+  if (!find?.query) return <>{text}</>;
+  const style = { backgroundColor: find.current ? findMark.current : findMark.hit, color: findMark.ink };
+  return <>{markParts(text, find.query).map((p, i) => (p.hit ? <Text key={i} style={style} testID="find-mark">{p.text}</Text> : p.text))}</>;
+}
+
+/** What a tapped wikilink does. The default follows it to the note in the Notes tab (vault.ts openLink). */
+export type OnNoteLink = (link: { target: string; heading: string | null; embed?: boolean }, from: string | null) => void;
 
 /**
  * Renders a vault note (or an agent's answer that cites notes): headings, nested lists, tables, code,
  * quotes, tags and wikilinks. A wikilink is tappable and opens the note it points at.
  */
-export function NoteInline({ text, from, tone, chips, tones, lenient }: { text: string; from?: string | null; tone?: string; chips?: boolean } & ParseOptions) {
-  const spans = React.useMemo(() => parseNoteInline(text, {}, { tones, lenient }), [text, tones, lenient]);
-  return <>{spans.map((s, i) => <Span key={i} s={s} from={from ?? null} tone={tone} chips={chips} />)}</>;
+export function NoteInline({ text, from, tone, chips, tones, lenient, onLink, find }: { text: string; from?: string | null; tone?: string; chips?: boolean; onLink?: OnNoteLink; find?: FindMark | null } & ParseOptions) {
+  // Obsidian notes break lines inside table cells and list items with <br>; draw it as a line break, not as text.
+  const spans = React.useMemo(() => parseNoteInline(text.replace(/<br\s*\/?>/gi, "\n"), {}, { tones, lenient }), [text, tones, lenient]);
+  return <>{spans.map((s, i) => <Span key={i} s={s} from={from ?? null} tone={tone} chips={chips} onLink={onLink} find={find} />)}</>;
 }
 
-function Span({ s, from, tone, chips }: { s: NoteSpan; from: string | null; tone?: string; chips?: boolean }) {
+function Span({ s, from, tone, chips, onLink, find }: { s: NoteSpan; from: string | null; tone?: string; chips?: boolean; onLink?: OnNoteLink; find?: FindMark | null }) {
   // An agent's toned span keeps its colour whatever else it is: bold, italic, struck through.
   const base = [s.bold && st.bold, s.italic && { fontStyle: "italic" as const }, s.strike && { textDecorationLine: "line-through" as const }, s.mark && st.mark, s.tone && { color: toneColor[s.tone] }];
-  if (s.code) return <T v="mono" style={st.inlineCode}>{s.text}</T>;
+  if (s.code) return <T v="mono" style={st.inlineCode}><Marked text={s.text} find={find} /></T>;
   if (s.link) {
     const link = s.link;
     return (
-      <Text accessibilityRole="link" accessibilityLabel={`Open ${s.text}`} onPress={() => openLink(link, from)} suppressHighlighting
+      <Text accessibilityRole="link" accessibilityLabel={`Open ${s.text}`} onPress={() => (onLink ?? openLink)(link, from)} suppressHighlighting
         style={[base, chips ? st.chip : st.link]}>
-        {chips ? ` ${s.text} ` : s.text}
+        {chips ? " " : null}<Marked text={s.text} find={find} />{chips ? " " : null}
       </Text>
     );
   }
   if (s.url) {
     const url = s.url;
-    return <Text accessibilityRole="link" onPress={() => void Linking.openURL(url).catch(() => {})} style={[base, st.link]}>{s.text}</Text>;
+    return <Text accessibilityRole="link" onPress={() => void Linking.openURL(url).catch(() => {})} style={[base, st.link]}><Marked text={s.text} find={find} /></Text>;
   }
-  if (s.tag) return <Text style={st.tag}>{s.text}</Text>;
+  if (s.tag) return <Text style={st.tag}><Marked text={s.text} find={find} /></Text>;
   // A plain Text, not T: a span inherits its size and line height from the heading, bullet or cell it sits in.
-  return <Text style={[!s.bold && tone ? { color: tone } : null, base]}>{s.text}</Text>;
+  return <Text style={[!s.bold && tone ? { color: tone } : null, base]}><Marked text={s.text} find={find} /></Text>;
 }
 
-function Block({ b, from, selectable, chips, compact, tones, lenient }: { b: NoteBlock; from: string | null; selectable?: boolean; chips?: boolean; compact?: boolean } & ParseOptions) {
+function Block({ b, from, selectable, chips, compact, tones, lenient, onLink, find }: { b: NoteBlock; from: string | null; selectable?: boolean; chips?: boolean; compact?: boolean; onLink?: OnNoteLink; find?: FindMark | null } & ParseOptions) {
   const body = compact ? st.bodyCompact : st.body;
-  const inl = { from, chips, tones, lenient };
+  const inl = { from, chips, tones, lenient, onLink, find };
   switch (b.t) {
     case "h": {
       const day = /^\d{8}$/.test(b.text.trim());
@@ -60,8 +79,12 @@ function Block({ b, from, selectable, chips, compact, tones, lenient }: { b: Not
           <T selectable={selectable} style={[body, { flex: 1 }]}><NoteInline text={b.text} tone={color.textDim} {...inl} /></T>
         </View>
       );
-    case "code":
-      return <ScrollView horizontal style={st.code} contentContainerStyle={{ padding: space.md }}><T v="mono" selectable={selectable} style={{ fontSize: 12.5 }}>{b.text}</T></ScrollView>;
+    case "code": {
+      const code = <ScrollView horizontal style={st.code} contentContainerStyle={{ padding: space.md }}><T v="mono" selectable={selectable} style={{ fontSize: 12.5 }}><Marked text={b.text} find={find} /></T></ScrollView>;
+      // A diagram is drawn; while Find is marking words in it, its source is shown so the marks can be seen.
+      if (b.lang === "mermaid" && !find?.query && !lenient) return <MermaidDiagram code={b.text} codeView={code} />;
+      return code;
+    }
     case "quote": {
       if (!b.tone) return <View style={st.quote}><T selectable={selectable} style={body}><NoteInline text={b.text} tone={color.textMuted} {...inl} /></T></View>;
       // A callout: the agent gave this paragraph a meaning. The label says it in words too, not only in colour.
@@ -125,13 +148,14 @@ export function NoteMarkdown({ text, from, selectable, target, onTargetLayout, s
 
 /**
  * An agent's answer in the chat: the same renderer, tighter, with wikilinks drawn as citation chips and
- * the agent's toned text in colour. `streaming` is for text that is still arriving.
+ * the agent's toned text in colour. `streaming` is for text that is still arriving. `onLink` replaces what a
+ * tapped citation does (the Notes tab's Ask panel uses it to close its sheet first on a phone).
  */
-export function AnswerMarkdown({ text, streaming }: { text: string; streaming?: boolean }) {
+export function AnswerMarkdown({ text, streaming, onLink, find }: { text: string; streaming?: boolean; onLink?: OnNoteLink; find?: FindMark | null }) {
   const note = React.useMemo(() => parseNote(text, { tones: true }), [text]);
   return (
     <View style={{ gap: 5 }}>
-      {note.blocks.map((b, i) => <Block key={i} b={b} from={null} selectable chips compact tones lenient={streaming} />)}
+      {note.blocks.map((b, i) => <Block key={i} b={b} from={null} selectable chips compact tones lenient={streaming} onLink={onLink} find={find} />)}
     </View>
   );
 }

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { AGENT_MARKUP_NOTE } from "@homebase/protocol";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -114,6 +114,24 @@ describe("child environment and command line", () => {
     expect(cfg).toMatchObject({ enabled: true, name: "Claude agent", auth: "subscription", permissionProfile: "strict", model: "sonnet", maxTurns: 25, projectDirs: [] });
     expect(cfg.sandboxDir).toBe(join(tmpdir(), "hb-data", "claude-workspace"));
     expect(loadClaudeConfig(join(tmpdir(), "no-such.json"), { HB_CLAUDE_MODEL: "haiku", HB_CLAUDE_MAX_TURNS: "4", HB_CLAUDE: "0" })).toMatchObject({ model: "haiku", maxTurns: 4, enabled: false });
+  });
+
+  it("lets the agent start sub-agents by default, and HB_CLAUDE_SUBAGENTS=0 or the config turns it off", () => {
+    const none = join(tmpdir(), "no-such-claude-agent.json");
+    const on = loadClaudeConfig(none, {});
+    expect(on.subagents).toBe(true);
+    expect(on.tools.filter((t) => t === "Agent")).toHaveLength(1);
+    const off = loadClaudeConfig(none, { HB_CLAUDE_SUBAGENTS: "0" });
+    expect(off.subagents).toBe(false);
+    expect(off.tools).not.toContain("Agent");
+    // A hand-written tools list gets the Agent tool added (or Task removed) by the switch alone.
+    const dir = mkdtempSync(join(tmpdir(), "hb-sub-"));
+    const file = join(dir, "claude-agent.json");
+    writeFileSync(file, JSON.stringify({ tools: ["Read", "Task"] }));
+    expect(loadClaudeConfig(file, {}).tools).toEqual(["Read", "Agent"]);
+    writeFileSync(file, JSON.stringify({ tools: ["Read", "Agent"], subagents: false }));
+    expect(loadClaudeConfig(file, {}).tools).toEqual(["Read"]);
+    expect(loadClaudeConfig(file, { HB_CLAUDE_SUBAGENTS: "1" }).tools).toEqual(["Read", "Agent"]);
   });
 
   it("turns the CLI's own auth status into a clear note", () => {

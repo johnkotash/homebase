@@ -10,6 +10,7 @@ import { color, radius, space } from "../theme";
 import { ConfirmDialog } from "./bits";
 import { Field, Input, Sheet } from "./Sheet";
 import { Btn, Chip, Icon, Row, T, Tag, type IconName } from "./ui";
+import { ChipRow } from "./ChipRow";
 
 /**
  * Folders, the same on the phone and the desktop: which folders on the connector's machine an agent
@@ -170,14 +171,14 @@ export function FolderPicker({ agent, purpose, exclude = [], onPick, onCancel }:
     const self = listing.self;
     return (
       <>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, alignItems: "center" }} testID="folder-crumbs">
+        <ChipRow contentContainerStyle={{ gap: 6, alignItems: "center" }} testID="folder-crumbs">
           {listing.crumbs.map((c, i) => (
             <React.Fragment key={c.path}>
               {i ? <Icon name="chevron-right" size={13} tone={color.textMuted} /> : null}
               <Chip label={c.label} icon={i === 0 ? "hard-drive" : undefined} selected={i === listing.crumbs.length - 1} onPress={() => void browse(c.path)} />
             </React.Fragment>
           ))}
-        </ScrollView>
+        </ChipRow>
         <View style={st.box}>
           <View style={st.rowC}>
             <Icon name="folder" size={18} tone={color.text} />

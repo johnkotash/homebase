@@ -34,6 +34,13 @@ export const PERMISSION_MODES: PermissionMode[] = ["manual", "auto", "plan"];
 /** The modes a plan can be approved into. */
 export const RunMode = z.enum(["manual", "auto"]);
 export type RunMode = z.infer<typeof RunMode>;
+/**
+ * When a message sent to a working agent reaches it. "next": once the step running now (a tool call) finishes,
+ * the agent's turn is interrupted and it continues with the message. "now": interrupted at once, even mid-step.
+ * An agent waiting for an approval gets the message at once either way (the approval is set aside).
+ */
+export const InputDelivery = z.enum(["next", "now"]);
+export type InputDelivery = z.infer<typeof InputDelivery>;
 
 export const InboxSource = z.enum(["gmail", "clickup", "monitor", "resend", "calendar", "crm", "social", "agent", "manual"]);
 export type InboxSource = z.infer<typeof InboxSource>;

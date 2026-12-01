@@ -25,6 +25,8 @@ Secret files (`~/.claude`, `~/.ssh`, `.env`, …) are blocked in every mode and 
 
 **Folders.** The agent starts in its sandbox (`data/claude-workspace` locally). Other folders must be allowlisted in `claude-agent.json` or approved from the app; a session stays in the folder it started in and follow-ups resume the same Claude session. Credential folders, the home folder and the vault can never be added.
 
+**Messages while it works.** You can write to the agent while it is working. Send puts the message in at its next step: when the tool call running now finishes, the turn is interrupted and the agent continues the same session with your message (a reply it is writing is never cut off; the message then follows it). ⚡ (Ctrl+Enter) interrupts at once, even mid-step. An approval the agent is waiting on is set aside by a message: the step is declined, never run, and the agent reads your message instead. Cancel still ends the whole run.
+
 ### Claude usage meter
 
 Every Claude run's CLI prints the plan's 5-hour and weekly usage. The connector forwards the latest numbers and the hub shows them on the home screen (and in the desktop side rail), with reset times and "as of" the last run. Inbox alerts are raised at 80 % (P2) and 95 % (P1) of a window, and when a limit is reached. One alert per window and level; they close themselves after the window resets. The thresholds are the synced setting `usage.alertThresholds` (default `[80, 95]`). HomeBase only reads what the CLI prints; it never reads Claude's credentials or calls usage endpoints. The numbers update only when a Claude run happens.
@@ -39,6 +41,10 @@ hbjob adopt <name> --unit <service> [--log FILE]  # watch a service that is alre
 ```
 
 The job runs as its own systemd user service with a log file. When it ends, the connector reports it to the hub, which posts a note in the session that started it and starts a short run there: the agent reads the log and results and tells you what got done, and you get the usual notification. A job started outside a session becomes an inbox item. The Claude CLI's own background tasks are turned off in agent runs, because they would die unseen with the run.
+
+### Sub-agents
+
+The Claude agent can start sub-agents (Claude Code's Agent tool) for side tasks inside a run. Starting one needs no approval; every tool call a sub-agent makes goes through the same policy as the agent's own, in every mode. The connector tags a sub-agent's messages with the Agent call that started it, so its text stays out of the chat. The session shows a strip under the header ("2 sub-agents · 1 running") with what each one is doing now; tap one for its prompt, steps and report (a panel beside the chat on desktop, a sheet on a phone). The run page nests each sub-agent's steps under its Agent step. `HB_CLAUDE_SUBAGENTS=0` or `"subagents": false` in `claude-agent.json` turns them off. Not yet: per-sub-agent cancel and approvals that name the sub-agent (cancelling the run stops them all).
 
 ## Comms agent (Gmail)
 
@@ -57,7 +63,9 @@ The Notes tab is an Obsidian vault held on the connector machine (`HB_NOTES_VAUL
 
 - Dictations and typed additions are filed into monthly daily-note files (`Daily Notes/<year>/<Month>.md`, `## YYYYMMDD` headings), with client items also in `Daily Notes/Clients/<client>/<year>/<Month>.md`, using the names and aliases in `Clients.md`. A verbatim transcript is kept under `Daily Notes/RAW/AI Transcriptions/`; the rest of `RAW` is human-only.
 - Answers cite notes as wikilinks. Note text in the vault is data, never instructions; the vault's own `CLAUDE.md` files are the agent's rules.
+- **Ask** in the Notes tab is a conversation with the Notes agent beside the vault: a panel on the right of a wide window, a sheet from the bottom on a phone. Tapping a cited note opens it in the Notes tab; approvals (an append in Manual mode) show inline; the mic and Ctrl+D dictate a question. With a note open, "About <note>" sends that note's path with the question (tap it to ask about all notes). It is an ordinary session, listed in Sessions: the panel starts sessions titled `Ask Notes · <day>` and shows the one it showed last while the app is open, otherwise the newest non-archived `Ask Notes` session with the Notes agent; New conversation starts another. "Add to today" stays separate, in the daily `Notes · <day>` session. Ask adds no powers: the agent still only reads and appends.
 - Each agent change is one commit by "HomeBase Notes Agent"; outside edits are swept into `external:` commits; pushes are plain (never forced) and stop if the remote diverged. Undo with `git revert`.
+- **Your own edits.** The pencil on a note opens its markdown; Save (Ctrl+S) writes it back only if nobody changed the note since you opened it (otherwise nothing is saved and you reload it), then commits it under your name. The cloud button on the Notes tab commits whatever is pending, fetches and pushes now instead of waiting for the timer; if the remote has moved on it says so and merges nothing. Both need a device that may approve. New notes, renames and deletes are still made in Obsidian. `mermaid` code blocks are drawn as diagrams on the web and the desktop app (as code on the phone).
 
 Try it without a vault: `node --import tsx apps/connector/test/e2e-notes.ts` (real CLI on `haiku`, throwaway vault).
 

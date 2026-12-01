@@ -6,6 +6,7 @@ import { AgentAvatar, PriorityChip, SlaCountdown, SourceIcon } from "../../src/c
 import { InboxList, Placeholder } from "../../src/components/lists";
 import { Btn, Card, Chip, Divider, Icon, Row, SectionTitle, T, Tag } from "../../src/components/ui";
 import { SOURCE, dayTime } from "../../src/format";
+import { snoozeUntil } from "../../src/inboxView";
 import { commsAgent, draftReplyPrompt, gmailRef, isInjectionFlag } from "../../src/gmail";
 import { Header, Screen, Split } from "../../src/layout/Shell";
 import { useList, useNow, useOne, useSync } from "../../src/sync/hooks";
@@ -13,13 +14,6 @@ import { mutate, showToast } from "../../src/sync/session";
 import { color, priorityColor, radius, space } from "../../src/theme";
 
 const PRIORITIES: Priority[] = ["P0", "P1", "P2", "P3"];
-
-function tomorrowAt9(now: number) {
-  const d = new Date(now);
-  d.setDate(d.getDate() + 1);
-  d.setHours(9, 0, 0, 0);
-  return d.getTime();
-}
 
 function Detail({ id }: { id: string }) {
   const item = useOne("inbox_items", id);
@@ -98,7 +92,8 @@ function Detail({ id }: { id: string }) {
       {closed ? null : (
         <View style={st.actions}>
           <Btn label="Snooze 1 h" icon="moon" small onPress={() => update({ itemId: item.id, status: "snoozed", snoozeUntil: now + 3_600_000 })} grow />
-          <Btn label="Tomorrow 9:00" icon="sunrise" small onPress={() => update({ itemId: item.id, status: "snoozed", snoozeUntil: tomorrowAt9(now) })} grow />
+          <Btn label="Tomorrow 9:00" icon="sunrise" small onPress={() => update({ itemId: item.id, status: "snoozed", snoozeUntil: snoozeUntil("tomorrow", now) })} grow />
+          <Btn label="Next week" icon="calendar" small onPress={() => update({ itemId: item.id, status: "snoozed", snoozeUntil: snoozeUntil("nextWeek", now) })} grow />
           {item.status === "snoozed" ? <Btn label="Wake" icon="sun" small onPress={() => update({ itemId: item.id, status: "triaged" })} grow /> : null}
         </View>
       )}

@@ -160,6 +160,11 @@ export interface ClaudeAgentConfig {
   appFolders?: boolean;
   /** Built-in tools the agent gets (--tools). */
   tools: string[];
+  /**
+   * Sub-agents: the agent may start helpers with Claude Code's Agent tool. Each helper's tool calls go through
+   * the same policy as the agent's own, and the app shows them live. Default on; false or HB_CLAUDE_SUBAGENTS=0 turns it off.
+   */
+  subagents?: boolean;
   /** Claude Code setting sources to load (--setting-sources). User settings are left out on purpose. */
   settingSources: string;
   /** Replaces the default appended system prompt (the Comms agent has its own). */
@@ -237,6 +242,10 @@ export function loadClaudeConfig(path = CLAUDE_CONFIG_PATH, env: NodeJS.ProcessE
   out.browseRoots = [...new Set(roots.map((d) => abs(String(d).trim())).filter((d) => existsSync(d)))];
   out.appFolders = env.HB_APP_FOLDERS === "0" ? false : out.appFolders !== false;
   out.tools = (Array.isArray(out.tools) ? out.tools : cfg.tools).map(String).filter((t) => /^[A-Za-z][\w-]*$/.test(t));
+  // Sub-agents ride on the Agent tool ("Task" in older CLIs): added when on, even to a hand-written tools list; removed when off.
+  out.subagents = env.HB_CLAUDE_SUBAGENTS === "0" ? false : env.HB_CLAUDE_SUBAGENTS === "1" ? true : out.subagents !== false;
+  out.tools = out.tools.filter((t) => t !== "Agent" && t !== "Task");
+  if (out.subagents) out.tools.push("Agent");
   if (!ModelName.safeParse(out.model).success) out.model = cfg.model;
   if (out.models !== undefined) out.models = (Array.isArray(out.models) ? out.models : []).map(String).filter((m) => ModelName.safeParse(m).success);
   out.effort = Effort.safeParse(out.effort).success ? out.effort : null;

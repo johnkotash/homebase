@@ -34,6 +34,7 @@ Keep secrets out of all of these except the files under `~/homebase-data/secrets
 | `HB_CONNECTOR_NAME` | `<hostname>-connector` | Name shown in the app |
 | `HB_ORG_NAME` | unset | Business or team the Comms and Notes agents work for; unset, they work for "the owner" |
 | `HB_CLAUDE`, `HB_CLAUDE_MODEL`, `HB_CLAUDE_MAX_TURNS`, `HB_CLAUDE_COMMAND` | on, from config | Claude agent switches and overrides |
+| `HB_CLAUDE_SUBAGENTS` | on (`subagents` in `claude-agent.json`) | `0` stops the Claude agent from starting sub-agents (the Agent tool). Each sub-agent's tool calls go through the same policy, and the session shows them live |
 | `HB_FOLDERS_FILE`, `HB_BROWSE_ROOTS`, `HB_APP_FOLDERS` | next to the config, `~`, on | Folders approved from the app, where the folder browser may look, and whether the app may approve folders |
 | `HB_FILES` | on | File browser and editor on this machine, for the owner's devices (those that may approve). `0`/`off` turns it off. Always off when the connector runs as root |
 | `HB_TERMINAL`, `HB_TERMINAL_SHELL`, `HB_TERMINAL_GRACE_MIN` | on, `$SHELL -l` (PowerShell on Windows), `15` | Terminal on this machine for the owner's devices; the shell to start; minutes a shell is kept for a device that dropped off. Always off when the connector runs as root |

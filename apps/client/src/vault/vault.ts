@@ -61,20 +61,7 @@ export function addToToday(agent: Agent | undefined, text: string, source: "text
   return threadId;
 }
 
-/** "Ask instead": the same text as a question, and straight to the chat. */
-export function askNotes(agent: Agent | undefined, text: string, source: "text" | "voice"): void {
-  if (!agent) return showToast("No Notes agent yet", "Start the connector on the machine that holds your vault.", "error");
-  const clean = text.trim();
-  let threadId: string;
-  if (clean) threadId = sendToNotes(agent, clean.slice(0, 20000), source, false);
-  else {
-    const today = todayIn(agent.vault?.tz, Date.now());
-    const th = threadFor(agent, today);
-    if (th.create) void mutate("thread.create", { threadId: th.id, title: `Notes · ${today.label}`, agentId: agent.id });
-    threadId = th.id;
-  }
-  router.navigate(`/chats/${threadId}` as any);
-}
+// Questions ("Ask the Notes agent") go to the Ask panel in the Notes tab, in a session of their own: askPanel.ts.
 
 /** The Notes agent's latest capture card for a day, and whether a run is filing something right now. */
 export function useCaptureState(agent: Agent | undefined, ymd: string): { last: (Message & { card: VaultCaptureCard }) | null; filing: boolean; queued: number } {
@@ -177,6 +164,37 @@ export function useNote(path: string | undefined, reloadKey = 0): NoteState {
     };
   }, [path, hash, online, reloadKey]);
   return state;
+}
+
+// ---------------------------------------------------------------- the owner's edits
+
+/** Why a save was refused because the note changed under the owner (Obsidian or the agent wrote it since it was opened). */
+export const isStaleSave = (err: unknown) => /changed since you opened it/i.test((err as Error)?.message ?? "");
+
+/**
+ * Saves the owner's edit of a note: the whole new text, and the hash of the text it was opened at. The connector writes
+ * it only if the note is still that text, then commits it as the owner. The saved note goes into this device's cache.
+ */
+export async function saveNote(path: string, text: string, baseHash: string): Promise<{ note: NoteBody; commit: string | null; unchanged: boolean }> {
+  const r = await vaultRequest<Omit<NoteBody, "at"> & { commit: string | null; unchanged: boolean }>("save", { path, text, baseHash });
+  const { commit, unchanged, ...body } = r;
+  const note: NoteBody = { ...body, at: Date.now() };
+  await cachePut(note);
+  return { note, commit, unchanged };
+}
+
+/** Sync now: commit every pending change in the vault, fetch, and push. Never forced, never merged. Says how it went. */
+export async function syncVault(): Promise<void> {
+  try {
+    const r = await vaultRequest<{ committed: number; pushed: boolean; vault: AgentVaultStatus }>("sync", {});
+    const v = r.vault;
+    const what = r.committed ? `${r.committed} changed file${r.committed === 1 ? "" : "s"} committed` : "Nothing new to commit";
+    if (v.diverged) return void showToast("Not pushed: the remote has moved on", `${what}. The remote has commits this machine does not; nothing was merged. Sort it out in git on the vault's machine.`, "error");
+    if (v.pushError) return void showToast("Push failed", `${what}. ${v.pushError}`, "error");
+    showToast("Vault synced", `${what}${r.pushed ? " · pushed" : ""}${v.head ? ` · ${v.head.slice(0, 7)}` : ""}`, "ok");
+  } catch (err) {
+    showToast("Sync failed", (err as Error).message, "error");
+  }
 }
 
 // ---------------------------------------------------------------- search and backlinks
