@@ -7,6 +7,7 @@ import type { SqlStore, SqlValue } from "./SqlStore";
 import { TABLES, deleteEntity, queryEntities, readEntity, rowToEntity, writeEntity } from "./tables";
 import { MUTATION_HANDLERS } from "./mutations";
 import { onApprovalRequest } from "./approvals";
+import { onOrchRequest } from "./orchestrator";
 import { onConnectorGone, onJobDone, onRegister, onRunEvent, onRunStatus, resumeList } from "./runs";
 import { backfillSessions, onRunWritten } from "./sessions";
 import { onMessageWritten } from "./readState";
@@ -420,6 +421,8 @@ export class WorkspaceHub {
         return this.terminals.onOutput(peer, frame);
       case "pty.exit":
         return this.terminals.onExit(peer, frame);
+      case "orch.req":
+        return onOrchRequest(this, peer, frame);
       case "heartbeat":
         this.store.run("UPDATE connectors SET last_seen_at = ? WHERE id = ?", this.now(), peer.id);
         return;

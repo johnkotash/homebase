@@ -3,9 +3,14 @@ import { ExpoSpeechRecognitionModule } from "expo-speech-recognition";
 import { isElectron } from "../sync/session";
 import { DesktopRecognizer } from "./desktop/DesktopRecognizer";
 import { desktopStt } from "./desktop/bridge";
+import { handsfreeIntentOptions } from "./handsfreeTiming";
 
 /** "status" is only sent by the desktop engine: { phase: "loading" | "downloading" | "ready", progress?, label? }. */
 export type VoiceEvent = "partial" | "final" | "error" | "volume" | "end" | "status";
+/**
+ * ptt: push-to-talk; every final result is delivered as it comes. handsfree: one utterance per start, ended
+ * after a pause (useDictation), for a spoken conversation.
+ */
 export interface VoiceStartOptions { mode: "ptt" | "handsfree"; contextualStrings?: string[] }
 
 /** One interface, two implementations: the device recognizer now, a streaming cloud recognizer at MVP. */
@@ -88,14 +93,19 @@ export class DeviceRecognizer implements VoiceInput {
     try {
       onDevice = Platform.OS !== "web" && M.supportsOnDeviceRecognition();
     } catch {}
+    const canContinue = !(Platform.OS === "android" && Number(Platform.Version) < 33);
+    const handsfree = opts.mode === "handsfree";
     try {
       M.start({
         lang: "en-US", interimResults: true, maxAlternatives: 1, addsPunctuation: true,
-        continuous: opts.mode === "ptt" && !(Platform.OS === "android" && Number(Platform.Version) < 33),
+        // Hands-free also listens continuously where it can: the recognizer's own end-of-speech cuts people off
+        // after a short pause, so useDictation decides when an utterance is over (handsfreeTiming.ts). On Android 13+
+        // continuous recognition also feeds the recognizer from the app's own recorder, so there is no start beep.
+        continuous: canContinue,
         requiresOnDeviceRecognition: false,
         contextualStrings: opts.contextualStrings?.slice(0, 80),
         volumeChangeEventOptions: { enabled: true, intervalMillis: 120 },
-        androidIntentOptions: onDevice ? { EXTRA_PREFER_OFFLINE: true } as any : undefined,
+        androidIntentOptions: handsfreeIntentOptions(handsfree, canContinue, onDevice) as any,
       });
     } catch (err) {
       this.cleanup();

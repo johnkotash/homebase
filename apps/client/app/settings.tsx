@@ -194,7 +194,7 @@ export default function Settings() {
           <Toggle label="Send on release" value={sendOnRelease} onChange={(v) => set("voice.sendOnRelease", v)} />
         </Line>
         <Divider />
-        <Line label="Read replies aloud" hint={`Default for new sessions. Each session has its own toggle${features.drivingMode ? "; driving mode always reads" : ""}.`}>
+        <Line label="Read replies aloud" hint={`Default for new sessions. Each session has its own toggle${features.drivingMode ? "; hands-free always reads" : ""}.`}>
           <Toggle label="Read replies aloud" value={readBack} onChange={(v) => set("voice.readBack", v)} />
         </Line>
         <Divider />

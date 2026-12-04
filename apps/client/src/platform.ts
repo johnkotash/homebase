@@ -11,8 +11,8 @@ export const isPhoneApp = Platform.OS !== "web";
 
 export const features = {
   /**
-   * Driving mode: a full-screen, hands-free queue that keeps the screen awake and listens for spoken
-   * commands. It needs the phone's speech recognizer and wake lock, and nobody drives a desktop.
+   * Hands-free mode (/drive): a full-screen spoken conversation with the Orchestrator that keeps the screen
+   * awake and listens. It needs the phone's speech recognizer and wake lock, and nobody drives a desktop.
    */
   drivingMode: isPhoneApp,
 } as const;

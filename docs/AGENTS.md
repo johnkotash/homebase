@@ -7,6 +7,7 @@ The connector registers its agents with the hub; each one appears on every devic
 | Claude agent | Coding and ops in its own workspace, through the Claude Code CLI | Manual / Auto / Plan; secret files and catastrophic commands are blocked in every mode |
 | Comms | Gmail: search, read, draft, send drafts | `gmail.readonly` + `gmail.compose` only; every send needs an approval |
 | Notes | Reads, searches and appends to an Obsidian vault | No delete, rename, move or rewrite; every change is a git commit |
+| Orchestrator | Sees every session, project, inbox item and approval; hands work to the other agents. What hands-free mode talks to | No built-in tools; cannot decide approvals, change modes or folders, or write into its own sessions |
 | Dev, Site ops | Scripted mock agents for trying the app; registered only with `HOMEBASE_DEMO=1` | Simulated |
 
 ## Claude agent
@@ -68,6 +69,19 @@ The Notes tab is an Obsidian vault held on the connector machine (`HB_NOTES_VAUL
 - **Your own edits.** The pencil on a note opens its markdown; Save (Ctrl+S) writes it back only if nobody changed the note since you opened it (otherwise nothing is saved and you reload it), then commits it under your name. The cloud button on the Notes tab commits whatever is pending, fetches and pushes now instead of waiting for the timer; if the remote has moved on it says so and merges nothing. Both need a device that may approve. New notes, renames and deletes are still made in Obsidian. `mermaid` code blocks are drawn as diagrams on the web and the desktop app (as code on the phone).
 
 Try it without a vault: `node --import tsx apps/connector/test/e2e-notes.ts` (real CLI on `haiku`, throwaway vault).
+
+## Orchestrator (hands-free)
+
+One agent above the others ([issue #22](https://github.com/johnkotash/homebase/issues/22)). It answers "where did we leave off on X" and "what's the status of Y" from every session's left-off note, recap, digest and last messages, reads the inbox and pending approvals, and turns "draft a post for tomorrow at 6 AM in the social project" into a complete brief for the right session: an existing one about the same work, else a new session in the project with its default agent. It never does the work itself.
+
+- **Tools.** Only HomeBase's own (`apps/connector/src/orchestrator/tools.ts`): overview, find and read sessions, projects, agents, inbox, approvals, wait for a session's answer, send to a session, start a session, ask for a recap, update or add inbox items. The CLI gets no built-in tools (`--tools ""`) and no sub-agents. The tools call the hub over the connector's link (`orch.req`); the hub answers only the connector that hosts the Orchestrator and applies actions as ordinary mutations from that connector, which may never approve.
+- **Limits.** It cannot decide an approval, change a mode, model or folder, or write into its own sessions. A brief it relays is marked "Relayed by the Orchestrator" in the target session, and each hand-off is an audit row (`orchestrator.send`, `orchestrator.start`, ...). The agent it directs runs under its own mode and policy.
+- **Modes.** Defaults to Auto (hand-offs and inbox changes go ahead; reads always do). In Manual each hand-off is a low-risk approval; Plan refuses them.
+- **Notes.** It asks the Notes agent through an `Ask Notes` session and waits for the answer; it has no vault access of its own.
+- **Hands-free mode** on the phone (Home → Hands-free) is a spoken conversation with it in a `Hands-free · <day>` session: it listens, sends, reads the answer aloud and listens again. Short commands (approve, deny, next, repeat, snooze, stop) are handled on the phone itself, with the same rules as before: voice never decides a high-risk approval, a plan or a question.
+- Settings: `HB_ORCHESTRATOR=0` turns it off; `HB_ORCHESTRATOR_MODEL` (default `sonnet`, picked for speed) and `HB_ORCHESTRATOR_TZ` ([CONFIGURATION.md](CONFIGURATION.md)).
+
+Try it with the real CLI: `node --import tsx apps/connector/test/e2e-orchestrator.ts` (model `haiku` unless `HB_E2E_MODEL`; a scripted stand-in plays the agent it hands work to).
 
 ## Agent browser and images
 

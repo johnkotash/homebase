@@ -22,6 +22,7 @@ import { HubLink, type AgentDef } from "./HubLink";
 import { ATTACHMENT_CAPABILITY, FILES_CAPABILITY, TERMINAL_CAPABILITY } from "@homebase/protocol";
 import { protectRoot, protectedRoots } from "./policy";
 import { NotesAgent } from "./vault/agent";
+import { OrchestratorAgent } from "./orchestrator/agent";
 
 const args = parseArgs(process.argv.slice(2));
 const log = (...a: unknown[]) => console.log("[connector]", ...a);
@@ -104,14 +105,17 @@ async function main() {
     if (claude.enabled) link?.updateAgent(claude.key, { statusNote: readiness?.note ?? null, auth: buildAuthProof(claude, readiness, lastRun), ...(studio ? { images: studio.facts() } : {}) });
     if (comms) link?.updateAgent(comms.config.key, comms.registration());
     if (notes) link?.updateAgent(notes.config.key, notes.registration());
+    if (orchestrator) link?.updateAgent(orchestrator.config.key, orchestrator.registration());
   };
   let comms: CommsAgent | null = null;
   let notes: NotesAgent | null = null;
+  let orchestrator: OrchestratorAgent | null = null;
   const refresh = async () => {
     const before = readiness;
     readiness = await checkClaude(claude);
     comms?.setCli(readiness);
     notes?.setCli(readiness);
+    orchestrator?.setCli(readiness);
     const changed = before?.note !== readiness.note || before?.version !== readiness.version;
     // The check runs every minute; the "last check" time in the app moves every ten, to keep the change log quiet.
     if (link && (changed || Date.now() - proofSentAt > 10 * 60_000)) publish();
@@ -224,6 +228,22 @@ async function main() {
       log(notes.service ? `Notes agent ready: vault ${notes.vaultRoot}, ${notes.service.size} notes, time zone ${notes.tz}` : `Notes agent registered but not ready: ${notes.note}`);
       agents.push({ ...notes.registration(), adapter: notes.adapter });
     }
+
+    // The Orchestrator (issue #22): the same CLI with no built-in tools, only HomeBase's own. It reads the workspace
+    // through the hub and hands work to the other agents' sessions. It is what the phone's hands-free mode talks to.
+    if (process.env.HB_ORCHESTRATOR !== "0") {
+      orchestrator = new OrchestratorAgent({
+        base: claude, approvals, log,
+        cliReadiness: async () => (readiness && readiness.ok && Date.now() - readiness.checkedAt < 60_000 ? readiness : refresh()),
+        ask: (op, oargs, runId) => (link ? link.orchRequest(op, oargs, runId) : Promise.reject(new Error("The hub is not connected yet."))),
+        onChange: () => {
+          if (link && orchestrator) link.updateAgent(orchestrator.config.key, orchestrator.registration());
+        },
+      });
+      orchestrator.setCli(readiness);
+      log(`Orchestrator ready: model ${orchestrator.config.model}, time zone ${orchestrator.tz}`);
+      agents.push({ ...orchestrator.registration(), adapter: orchestrator.adapter });
+    }
   }
 
   link = new HubLink({
@@ -258,6 +278,7 @@ async function main() {
       void approvals.stop();
       void comms?.stop();
       void notes?.stop();
+      void orchestrator?.stop();
       void studio?.stop();
       void browser?.stop();
       if (args.pair) {
