@@ -42,6 +42,7 @@ Keep secrets out of all of these except the files under `~/homebase-data/secrets
 | `HB_GMAIL_SEND_CAP`, `HB_GMAIL_POLL_SEC`, `HB_GMAIL_CLIENT_JSON`, `HB_GMAIL_SECRETS_DIR` | `10`, `180`, `<data>/secrets/…` | Gmail limits and file locations |
 | `HB_NOTES`, `HB_NOTES_VAULT`, `HB_NOTES_TZ`, `HB_NOTES_MODEL` | on, `~/vault`, `America/New_York` | Notes agent: the vault root (folder with `_Index.md` and `Daily Notes/`) and the owner's time zone |
 | `HB_NOTES_AUTHOR_EMAIL` | `notes-agent@homebase.local` | Email on the Notes agent's vault commits |
+| `HB_ORCHESTRATOR`, `HB_ORCHESTRATOR_MODEL`, `HB_ORCHESTRATOR_TZ` | on, `sonnet`, `HB_NOTES_TZ` else `America/New_York` | Orchestrator, the agent behind the phone's hands-free mode: its model and the owner's time zone for "tomorrow at 6" |
 | `HB_BROWSER`, `HB_BROWSER_EXE`, `HB_BROWSER_PROFILE`, `HB_BROWSER_IDLE_MIN` | on, auto-detected, `<data>/browser/profile` | Agent browser |
 | `HB_IMAGES`, `HB_IMAGES_PER_RUN`, `HB_IMAGES_PER_HOUR`, `HB_CODEX_COMMAND` | on | Image generation through the Codex CLI |
 | `HB_BACKUP_ALERTS` | `auto` | Backup alerts: `auto` only when the status file exists, `1`/`on` also when it is missing, `0`/`off` never. See [Backup alerts](#backup-alerts) |

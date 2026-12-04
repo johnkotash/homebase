@@ -2,6 +2,7 @@ import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { syncStore } from "../sync/session";
+import { joinSegments, utteranceVerdict } from "./handsfreeTiming";
 import { createRecognizer, ensureVoicePermission, voiceAvailability, type Availability, type VoiceInput } from "./VoiceInput";
 
 export type DictationState = "idle" | "listening" | "denied" | "error";
@@ -29,8 +30,16 @@ const buzz = (kind: "start" | "stop") => {
  * `cancel()` stops and throws away what was heard (`onCancel` fires, `onFinal` does not).
  * On the desktop the final text arrives a moment after `stop()`: `finishing` is true for that moment,
  * and `notice` says what the engine is doing while its model is loaded or downloaded.
+ *
+ * mode "handsfree" (the Hands-free screen): one utterance per `start()`. The phone listens continuously and the
+ * utterance ends after a pause of about two seconds (handsfreeTiming.ts); `onPartial` gets everything heard so
+ * far and `onFinal` fires once, with all of it. Nothing heard: `onNoSpeech`. `onError` gets the error code.
+ * `contextualStrings` replaces the default recognition hints.
  */
-export function useDictation(handlers: { onPartial?: (text: string) => void; onFinal?: (text: string) => void; onCancel?: () => void; mode?: "ptt" | "handsfree" }) {
+export function useDictation(handlers: {
+  onPartial?: (text: string) => void; onFinal?: (text: string) => void; onCancel?: () => void; mode?: "ptt" | "handsfree";
+  onNoSpeech?: () => void; onError?: (code: string) => void; contextualStrings?: () => string[];
+}) {
   const availability: Availability = useMemo(() => voiceAvailability(), []);
   const [state, setState] = useState<DictationState>("idle");
   const [partial, setPartial] = useState("");
@@ -47,6 +56,12 @@ export function useDictation(handlers: { onPartial?: (text: string) => void; onF
   h.current = handlers;
   const lastPartial = useRef("");
   const gotFinal = useRef(false);
+  // Hands-free: the utterance's finished segments, when listening started and when words were last heard.
+  const hf = useRef<{ on: boolean; finals: string[]; startedAt: number; wordsAt: number | null; errored: boolean; timer: ReturnType<typeof setInterval> | null }>({ on: false, finals: [], startedAt: 0, wordsAt: null, errored: false, timer: null });
+  const stopTimer = () => {
+    if (hf.current.timer) clearInterval(hf.current.timer);
+    hf.current.timer = null;
+  };
 
   useEffect(() => {
     const r = createRecognizer();
@@ -55,13 +70,29 @@ export function useDictation(handlers: { onPartial?: (text: string) => void; onF
       r.on("partial", (t: string) => {
         if (cancelled.current) return;
         lastPartial.current = t;
+        if (hf.current.on) {
+          if (t.trim()) hf.current.wordsAt = Date.now();
+          const all = joinSegments(hf.current.finals, t);
+          setPartial(all);
+          h.current.onPartial?.(all);
+          return;
+        }
         setPartial(t);
         h.current.onPartial?.(t);
       }),
       r.on("final", (t: string) => {
         if (!t || cancelled.current) return;
-        gotFinal.current = true;
         lastPartial.current = "";
+        if (hf.current.on) {
+          // Kept until the utterance ends; delivered once, whole.
+          hf.current.finals.push(t);
+          hf.current.wordsAt = Date.now();
+          const all = joinSegments(hf.current.finals, "");
+          setPartial(all);
+          h.current.onPartial?.(all);
+          return;
+        }
+        gotFinal.current = true;
         setPartial("");
         h.current.onFinal?.(t);
       }),
@@ -69,13 +100,25 @@ export function useDictation(handlers: { onPartial?: (text: string) => void; onF
       r.on("error", (e: { code: string; message: string }) => {
         setErrorText(e.code === "not-allowed" ? "Microphone permission is off" : e.code === "service-not-allowed" || e.code === "language-not-supported" ? "Speech recognition unavailable on this device" : e.message || "Speech recognition failed");
         setState(e.code === "not-allowed" ? "denied" : "error");
+        hf.current.errored = true;
+        h.current.onError?.(e.code);
       }),
       r.on("status", (st: { phase: string; progress?: number }) => {
         setNotice(st.phase === "downloading" ? `Downloading the speech model${st.progress ? ` (${st.progress}%)` : ""}. This happens once. Keep talking, nothing is lost.` : st.phase === "loading" ? "Getting the speech model ready…" : null);
       }),
       r.on("end", () => {
+        stopTimer();
+        if (hf.current.on) {
+          hf.current.on = false;
+          const all = joinSegments(hf.current.finals, lastPartial.current);
+          hf.current.finals = [];
+          if (!cancelled.current) {
+            if (all) h.current.onFinal?.(all);
+            else if (!hf.current.errored) h.current.onNoSpeech?.();
+          }
+        }
         // Some recognizers end without a final result; keep what was heard.
-        if (!cancelled.current && !gotFinal.current && lastPartial.current) h.current.onFinal?.(lastPartial.current);
+        else if (!cancelled.current && !gotFinal.current && lastPartial.current) h.current.onFinal?.(lastPartial.current);
         busy.current = "no";
         started.current = false;
         setFinishing(false);
@@ -89,6 +132,8 @@ export function useDictation(handlers: { onPartial?: (text: string) => void; onF
       }),
     ];
     return () => {
+      stopTimer();
+      hf.current.on = false;
       offs.forEach((o) => o());
       // Leaving the screen: the desktop engine drops the dictation instead of running a last pass nobody will see.
       if (r.slowFinal && r.cancel) r.cancel();
@@ -96,8 +141,9 @@ export function useDictation(handlers: { onPartial?: (text: string) => void; onF
     };
   }, []);
 
-  const start = useCallback(async () => {
-    if (availability !== "available" || busy.current !== "no") return;
+  /** Starts listening. Resolves false when it could not start (no recognizer, no permission, or still busy). */
+  const start = useCallback(async (): Promise<boolean> => {
+    if (availability !== "available" || busy.current !== "no") return false;
     busy.current = "listening";
     cancelled.current = false;
     setErrorText(null);
@@ -106,14 +152,32 @@ export function useDictation(handlers: { onPartial?: (text: string) => void; onF
       busy.current = "no";
       setState("denied");
       setErrorText("Microphone permission is off");
-      return;
+      return false;
     }
     gotFinal.current = false;
     lastPartial.current = "";
     setState("listening");
     buzz("start");
     started.current = true;
-    rec.current?.start({ mode: h.current.mode ?? "ptt", contextualStrings: contextualStrings() });
+    const mode = h.current.mode ?? "ptt";
+    if (mode === "handsfree") {
+      stopTimer();
+      hf.current = { on: true, finals: [], startedAt: Date.now(), wordsAt: null, errored: false, timer: null };
+      // The utterance ends here, not at the recognizer's own (much shorter) end of speech.
+      hf.current.timer = setInterval(() => {
+        const u = hf.current;
+        if (!u.on || busy.current !== "listening") return;
+        const now = Date.now();
+        const heard = !!joinSegments(u.finals, lastPartial.current);
+        const v = utteranceVerdict({ msSinceStart: now - u.startedAt, msSinceWords: u.wordsAt == null ? null : now - u.wordsAt, heard });
+        if (v === "continue") return;
+        stopTimer();
+        busy.current = "finishing";
+        rec.current?.stop();
+      }, 250);
+    }
+    rec.current?.start({ mode, contextualStrings: h.current.contextualStrings?.() ?? contextualStrings() });
+    return true;
   }, [availability]);
 
   /** Stops listening. The promise resolves once the recognizer has delivered its final text. */
@@ -134,6 +198,7 @@ export function useDictation(handlers: { onPartial?: (text: string) => void; onF
     const r = rec.current;
     if (!r || busy.current === "no" || !started.current) return;
     cancelled.current = true;
+    stopTimer();
     lastPartial.current = "";
     setPartial("");
     if (r.cancel) r.cancel();

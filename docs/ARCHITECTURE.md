@@ -839,7 +839,7 @@ Navigation: bottom tabs on widths under 900 px (**Home, Inbox, Sessions, Project
 | 11 | `/runs/[id]` | Run detail | Status, timing, cost, event timeline (text, tool calls with collapsible input/output), Cancel, Send input |
 | 12 | `/(tabs)/notes` | Notes | The vault: Today, Recent, Browse, search; mic and "Add to today" for the daily note; Ask panel (a session with the Notes agent beside the vault, a sheet on a phone); Sync (commit and push now) |
 | 13 | `/notes/view` | Note | A vault note with backlinks; ```` ```mermaid ```` blocks drawn as diagrams (web and desktop); the pencil edits its markdown (Save / Ctrl+S, see the vault relay); "Ask about this note" opens the Ask panel with the note as context |
-| 14 | `/drive` | Driving mode | Full-screen; queue walk with TTS; Next / Repeat / Talk; voice grammar from section 10.2 |
+| 14 | `/drive` | Hands-free | Full-screen spoken conversation with the Orchestrator (listen, send, speak, listen again); queue walk with TTS; exact short commands (approve, deny, next, repeat, snooze, stop) handled on the phone (AGENTS.md, Orchestrator) |
 | 15 | `/settings` | Settings | Connection (server URL, status, unpair), Devices (list, rename, revoke, create pairing code for device or connector), Notifications (test button, focus window), Voice (send on release, read-back), SLA policy (view/edit the default), Developer (simulate inbox item by kind) |
 
 Desktop (Electron) shows the same routes with the wide layout; window title "HomeBase"; desktop notifications for `notify` frames; no mic.

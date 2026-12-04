@@ -66,6 +66,8 @@ export class HubLink {
   private log: (...args: unknown[]) => void;
   connectorId: string | null = null;
   private readyWaiters: Array<() => void> = [];
+  /** The Orchestrator's questions to the hub, waiting for their answers. */
+  private orch = new Map<string, { resolve: (r: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
   constructor(private opts: HubLinkOptions) {
     this.log = opts.log ?? ((...a) => console.log("[connector]", ...a));
@@ -86,7 +88,42 @@ export class HubLink {
     return new Promise((r) => this.readyWaiters.push(r));
   }
 
+  /**
+   * Asks the hub on the Orchestrator's behalf (issue #22): a read of the workspace, or a hand-off to another session.
+   * Rejects when the link is down, the hub refuses, or no answer comes in time.
+   */
+  orchRequest(op: string, args: Record<string, unknown>, runId: string | null = null, timeoutMs = 20_000): Promise<unknown> {
+    const id = newId("cmd");
+    return new Promise((resolve, reject) => {
+      if (!this.send({ t: "orch.req", id, op, runId, args })) return reject(new Error("HomeBase's hub is not reachable from this machine right now."));
+      const timer = setTimeout(() => {
+        this.orch.delete(id);
+        reject(new Error("The hub did not answer in time."));
+      }, timeoutMs);
+      (timer as any).unref?.();
+      this.orch.set(id, { resolve, reject, timer });
+    });
+  }
+
+  private onOrchResponse(frame: { id: string; ok: boolean; result?: unknown; error?: { code: string; message: string } }) {
+    const p = this.orch.get(frame.id);
+    if (!p) return;
+    this.orch.delete(frame.id);
+    clearTimeout(p.timer);
+    if (frame.ok) p.resolve(frame.result);
+    else p.reject(Object.assign(new Error(frame.error?.message ?? "The hub refused that."), { code: frame.error?.code }));
+  }
+
+  private failOrch(reason: string) {
+    for (const [id, p] of this.orch) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+      this.orch.delete(id);
+    }
+  }
+
   stop() {
+    this.failOrch("The connector is stopping.");
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     if (this.beat) clearInterval(this.beat);
@@ -223,6 +260,7 @@ export class HubLink {
       this.ready = false;
       this.ws = null;
       if (this.beat) clearInterval(this.beat);
+      this.failOrch("The link to the hub dropped. Try again in a moment.");
       this.opts.onDisconnect?.();
       if (code === 4003) {
         this.log("the hub rejected this connector's token");
@@ -258,6 +296,8 @@ export class HubLink {
         this.opts.onReady?.();
         return;
       }
+      case "orch.res":
+        return this.onOrchResponse(frame);
       case "vault.request":
         return this.onVaultRequest(frame as VaultRequestFrame);
       case "folders.request":

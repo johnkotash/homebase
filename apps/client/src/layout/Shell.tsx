@@ -73,7 +73,7 @@ export function Rail() {
       <T v="micro" style={{ marginTop: space.xl, marginBottom: space.sm, paddingHorizontal: space.md }}>Queue</T>
       <View style={{ gap: 2 }}>
         {item("approvals", "/approvals", "Approvals", "shield", /^\/approvals/.test(path), badges.approvals)}
-        {features.drivingMode ? item("drive", "/drive", "Driving mode", "navigation", /^\/drive/.test(path)) : null}
+        {features.drivingMode ? item("drive", "/drive", "Hands-free", "headphones", /^\/drive/.test(path)) : null}
       </View>
       <View style={{ flex: 1 }} />
       <UsageMini />

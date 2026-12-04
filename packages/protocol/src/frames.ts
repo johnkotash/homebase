@@ -8,6 +8,7 @@ import { FileOp, TERM_MAX_INPUT, TERM_MAX_OUTPUT, TermSize } from "./files";
 import { MessageAttachment } from "./attachments";
 import { UsageSnapshot } from "./usage";
 import { BrowserAckFrame, BrowserControlFrame, BrowserInputFrame, BrowserNoticeFrame, BrowserPictureFrame, BrowserStateFrame } from "./browser";
+import { OrchReqFrame, type OrchResFrame } from "./orchestrator";
 
 const ClientInfo = z.object({ platform: z.string(), app: z.string(), name: z.string() });
 
@@ -185,13 +186,16 @@ export const InboundFrame = z.discriminatedUnion("t", [
   FilesReqFrame, FilesResponseFrame, TermOpenFrame, TermAttachFrame, TermInputFrame, TermResizeFrame, TermCloseFrame, PtyOpenedFrame, PtyOutputFrame, PtyExitFrame,
   // The browser for agents (browser.ts): state and pictures from a connector, a person's hands from a device.
   BrowserStateFrame, BrowserPictureFrame, BrowserNoticeFrame, BrowserInputFrame, BrowserControlFrame, BrowserAckFrame,
+  // The Orchestrator's questions and hand-offs (orchestrator.ts), from a connector.
+  OrchReqFrame,
 ]);
 export type InboundFrame = z.infer<typeof InboundFrame>;
 export type ConnectorToHubFrame =
   | z.input<typeof HelloFrame> | z.input<typeof RegisterFrame> | z.input<typeof CmdAckFrame> | z.input<typeof RunStatusFrame>
   | z.input<typeof RunEventFrame> | z.input<typeof ApprovalRequestFrame> | z.input<typeof HeartbeatFrame> | z.input<typeof PingFrame> | z.input<typeof InboxIngestFrame>
   | z.input<typeof VaultIndexFrame> | z.input<typeof VaultResponseFrame> | z.input<typeof FoldersResponseFrame> | z.input<typeof JobDoneFrame> | z.input<typeof UsageReportFrame>
-  | z.input<typeof FilesResponseFrame> | z.input<typeof PtyOpenedFrame> | z.input<typeof PtyOutputFrame> | z.input<typeof PtyExitFrame>;
+  | z.input<typeof FilesResponseFrame> | z.input<typeof PtyOpenedFrame> | z.input<typeof PtyOutputFrame> | z.input<typeof PtyExitFrame>
+  | z.input<typeof OrchReqFrame>;
 export type DeviceToHubFrame =
   | z.input<typeof HelloFrame> | z.input<typeof MutateFrame> | z.input<typeof SubFrame> | z.input<typeof UnsubFrame> | z.input<typeof PingFrame> | z.input<typeof VaultReqFrame> | z.input<typeof FoldersReqFrame>
   | z.input<typeof FilesReqFrame> | z.input<typeof TermOpenFrame> | z.input<typeof TermAttachFrame> | z.input<typeof TermInputFrame> | z.input<typeof TermResizeFrame> | z.input<typeof TermCloseFrame>;
@@ -300,7 +304,7 @@ export const HubToDeviceFrame = z.discriminatedUnion("t", [
   FilesResFrame, TermOpenedFrame, TermOutputFrame, TermExitFrame,
 ]);
 export type HubToDeviceFrame = z.infer<typeof HubToDeviceFrame>;
-export type HubToConnectorFrame = z.infer<typeof WelcomeFrame> | CmdFrame | VaultRequestFrame | FoldersRequestFrame | FilesRequestFrame | HubToConnectorPty | z.infer<typeof PongFrame> | z.infer<typeof ErrorFrame>;
+export type HubToConnectorFrame = z.infer<typeof WelcomeFrame> | CmdFrame | VaultRequestFrame | FoldersRequestFrame | FilesRequestFrame | HubToConnectorPty | OrchResFrame | z.infer<typeof PongFrame> | z.infer<typeof ErrorFrame>;
 export type OutboundFrame = HubToDeviceFrame | CmdFrame;
 
 export const runTopic = (runId: string) => `run:${runId}`;

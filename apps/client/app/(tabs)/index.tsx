@@ -96,14 +96,14 @@ export default function Home() {
       <View style={{ height: space.xl }} />
       <QuickCapture />
 
-      {/* Phone only: the desktop window and the browser have no driving mode (src/platform.ts). */}
+      {/* Phone only: the desktop window and the browser have no hands-free mode (src/platform.ts). */}
       {features.drivingMode ? (
-        <Pressable onPress={() => router.push("/drive")} accessibilityRole="button" accessibilityLabel="Start driving mode"
+        <Pressable onPress={() => router.push("/drive")} accessibilityRole="button" accessibilityLabel="Start hands-free"
           style={({ pressed, hovered }: any) => [st.drive, hovered && { borderColor: color.accent }, pressed && { opacity: 0.8 }]}>
-          <View style={st.driveIcon}><Icon name="navigation" size={20} tone={color.accentInk} /></View>
+          <View style={st.driveIcon}><Icon name="headphones" size={20} tone={color.accentInk} /></View>
           <View style={{ flex: 1 }}>
-            <T v="heading">Driving mode</T>
-            <T v="small">Hands-free queue: approvals, then P0, then P1, read aloud.</T>
+            <T v="heading">Hands-free</T>
+            <T v="small">Talk to the Orchestrator by voice. Approvals and urgent inbox read aloud on request.</T>
           </View>
           <Icon name="chevron-right" />
         </Pressable>
