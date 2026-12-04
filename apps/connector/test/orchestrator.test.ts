@@ -3,7 +3,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterEach, describe, expect, it } from "vitest";
 import { createMockAdapter } from "../src/adapters/mock";
 import type { HubApp } from "../../server/src/app";
-import { ApprovalServer } from "../src/adapters/claude-approvals";
+import { ApprovalServer, PERMISSION_PROMPT_TOOL } from "../src/adapters/claude-approvals";
 import { buildArgs } from "../src/adapters/claude-code";
 import { HubLink } from "../src/HubLink";
 import { ORCHESTRATOR_DISALLOWED, OrchestratorAgent, decideOrchestrator, orchestratorConfig, orchestratorSystemPrompt } from "../src/orchestrator/agent";
@@ -34,6 +34,11 @@ describe("the Orchestrator's policy", () => {
         expect(decideOrchestrator(t, {}, env(mode)).tier).toBe("deny");
       }
     }
+  });
+
+  it("keeps its MCP server apart from the approval tool's, so a run never loses the permission check", () => {
+    expect(PERMISSION_PROMPT_TOOL.startsWith(`mcp__${ORCH_MCP_SERVER}__`)).toBe(false);
+    for (const t of ORCH_TOOL_NAMES) expect(orchToolId(t)).not.toBe(PERMISSION_PROMPT_TOOL);
   });
 
   it("has no tool that could approve, edit files, run commands or send mail", () => {

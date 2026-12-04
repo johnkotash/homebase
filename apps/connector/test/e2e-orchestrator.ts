@@ -29,6 +29,10 @@ const approvals = new ApprovalServer();
 const inits: any[] = [];
 const spawnTee: any = (file: string, args: string[], opts: any) => {
   const p = spawn(file, args, opts);
+  if (process.env.HB_E2E_DEBUG) {
+    p.stderr?.on("data", (c: Buffer) => log("   [cli stderr]", c.toString().slice(0, 1500)));
+    p.stdout?.on("data", (c: Buffer) => { for (const l of c.toString().split(String.fromCharCode(10))) if (/"type":"(result|user)"|error/i.test(l) && !/stream_event/.test(l)) log("   [cli]", l.slice(0, 700)); });
+  }
   let buf = "";
   p.stdout?.on("data", (c: Buffer) => {
     buf += c.toString();
@@ -107,7 +111,7 @@ try {
   const builtins = (init?.tools ?? []).filter((t: string) => !t.startsWith("mcp__"));
   const mcpTools = (init?.tools ?? []).filter((t: string) => t.startsWith("mcp__"));
   check("the CLI has no built-in tools", builtins.length === 0, builtins.join(","));
-  check("the CLI sees only HomeBase's tools", mcpTools.length > 5 && mcpTools.every((t: string) => t.startsWith("mcp__homebase__")), mcpTools.join(","));
+  check("the CLI sees the Orchestrator tools and the approval tool only", mcpTools.length > 5 && mcpTools.every((t: string) => /^mcp__(orchestrator__|homebase__approve$)/.test(t)), mcpTools.join(","));
   check("no skip-permissions flag", !init?.args.join(" ").match(/dangerously|bypass/));
   check("the run succeeded in Auto with no approval asked", a.run.status === "succeeded" && a.run.mode === "auto" && a.asked.length === 0, a.run.error ?? "");
   check("the answer comes from the left-off note", /photo/i.test(a.reply), a.reply.slice(0, 120));

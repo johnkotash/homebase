@@ -8,7 +8,8 @@ import { z } from "zod";
  * email or decides an approval: the Orchestrator directs the other agents and they do the work under their own rules.
  */
 
-export const ORCH_MCP_SERVER = "homebase";
+/** Its own name: "homebase" is the approval tool's server, which every run must keep. */
+export const ORCH_MCP_SERVER = "orchestrator";
 
 /** Tool name → the hub operation behind it (null: handled here). */
 export const ORCH_TOOLS = {
